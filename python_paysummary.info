@@ -1,0 +1,19 @@
+# spec : Excel成果表输出
+LANGUAGE = PYTHON
+DESCRIPTION = Excel成果表输出
+MODE: ARG:    VAR:    TYPE:         REPEAT: DEFAULT: VALIDATION: LOCATION: UNIT:    VISIBLE: TAB_LABEL: COMMENT=
+#==== ====    ====    =====         ======= ======== =========== ========= =====    ======== ========== ========                     
+INPUT FILE_IN file_in FILE          ""      ""       ""          ""        ""       TRUE     ""         "Input table (pipe)."
+INPUT DEP     dep     NAME_REAL     ""      DEPTH    ""          LOG       METRES   FALSE    ""         "Measure Depth"
+INPUT TVD     tvd     NAME_REAL     ""      TVDSS    ""          LOG       METRES   TRUE     ""         "TVDSS Log"
+INPUT TOPS    tops    NAME_ALPHA*32 ""      TOPS     ""          LOG       ALPHA*32 TRUE     ""         Formation
+INPUT TABLE   table   NAME_ALPHA*32 ""      RESULT   ""          LOG       ALPHA*32 TRUE     ""         "Interpretation Result"
+INPUT NUM     num     NAME_ALPHA*4  ""      ZONE_NO  ""          LOG       ALPHA*4  TRUE     ""         "Result Zone Number"
+INPUT GR      gr      NAME_REAL     ""      GR       ""          LOG       GAPI     TRUE     ""         "Gamma Ray"
+INPUT RHO     rho     NAME_REAL     ""      RHO      ""          LOG       G/C3     TRUE     ""         "Density Log"
+INPUT RT      rt      NAME_REAL     ""      RT       ""          LOG       OHMM     TRUE     ""         "True formation resistivity"
+INPUT DT      dt      NAME_REAL     ""      DT       ""          LOG       US/F     TRUE     ""         "Sonic Log"
+INPUT VSH     vsh     NAME_REAL     ""      VSH      ""          LOG       %        TRUE     ""         "Volume of Shale"
+INPUT PHI     phi     NAME_REAL     ""      PHIE     ""          LOG       %        TRUE     ""         "Porosity Log"
+INPUT PERM    perm    NAME_REAL     ""      PERM     ""          LOG       MD       TRUE     ""         "Permeability Log"
+INPUT SW      sw      NAME_REAL     ""      SW       ""          LOG       %        TRUE     ""         "Water Saturation"

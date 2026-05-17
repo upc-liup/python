@@ -1,0 +1,20 @@
+# spec : 砂层与储层段成果表统计
+LANGUAGE = PYTHON
+DESCRIPTION = 砂层与储层段成果表统计
+DESCRIPTION_DETAIL = "\#\# 概述\n本程序通过读取SAND(0/1)砂体标记曲线和RESERVOIR(0/1)储层标记曲线，自动识别砂层和储层段，统计各段曲线平均值（RT、POR、PERM、SW、VSH），并生成成果表输出到Excel文件。\n\n\#\# 处理流程\n1. 读取SAND和RESERVOIR标记曲线（1\=标记，0\=非标记）\n2. 识别所有SAND砂层段（连续SAND\=1的区域）\n3. 在每个SAND段内识别所有RESERVOIR储层子段（连续RESERVOIR\=1的区域）\n4. 计算每个储层子段的曲线平均值和厚度\n5. 计算每个SAND段的总厚度\n6. NETPAY规则：有储层子段时NETPAY\=储层厚度，无储层子段时NETPAY\=0\n7. 导出Excel成果表（含合并单元格，按22n-Results模板格式）\n\n\#\# 输出表格结构（15列）\n- A\: WELL 井名\n- B\: INTERVAL 层位\n- C-D\: SAND DEPTH 砂层顶底深度(m)\n- E\: SAND THICKNESS 砂层厚度(m)\n- F-G\: RESERVOIR DEPTH 储层顶底深度(m)\n- H\: RESERVOIR THICKNESS 储层厚度(m)\n- I\: NETPAY 净产层厚度(m)\n- J-N\: RT/POR/PERM/SW/VSH 曲线平均值\n- O\: RESULT 解释结论\n\n\#\# 合并规则\n当一个SAND砂层包含多个RESERVOIR储层子段时，WELL、INTERVAL、SAND\\_DEPTH、SAND\\_THICKNESS列合并为一个单元格。\n\n\#\# 可调参数\n- \\`min_thickness\\`\: 最小识别厚度(m)，小于此值的段将被忽略\n- \\`excel_path\\`\: Excel输出路径，为空则不导出"
+MARKDOWN = Yes
+MODE: ARG:          VAR:          TYPE:          REPEAT: DEFAULT:              VALIDATION: LOCATION: UNIT:     VISIBLE: TAB_LABEL: COMMENT=
+#==== ====          ====          =====          ======= ========              =========== ========= =====     ======== ========== ========                     
+INPUT FILE_IN       file_in       FILE           ""      ""                    ""          ""        ""        TRUE     ""         "Input table (pipe)."
+INPUT MIN_THICKNESS min_thickness NAME_REAL      ""      0.5                   ""          CONSTANT  METRES    TRUE     ""         "最小识别厚度 (m)"
+INPUT EXCEL_PATH    excel_path    NAME_ALPHA*128 ""      ./report/Results.xlsx ""          CONSTANT  ALPHA*128 TRUE     ""         "Excel输出路径 (空则不导出)"
+INPUT DEPTH         depth         NAME_REAL      ""      DEPTH                 ""          LOG       METRES    TRUE     ""         测量深度
+INPUT SAND          sand          NAME_INT       ""      SAND                  ""          LOG       ""        TRUE     ""         "砂体标记曲线 (0/1)"
+INPUT RESERVOIR     reservoir     NAME_INT       ""      RESERVOIR             ""          LOG       ""        TRUE     ""         "储层标记曲线 (0/1)"
+INPUT FORMATION     formation     NAME_ALPHA*32  ""      TOPS                  ""          LOG       ALPHA*32  TRUE     ""         层位
+INPUT RT            rt            NAME_REAL      ""      RT                    ""          LOG       OHMM      TRUE     ""         电阻率
+INPUT POR           por           NAME_REAL      ""      PHIT                  ""          LOG       V/V       TRUE     ""         孔隙度
+INPUT PERM          perm          NAME_REAL      ""      PERM                  ""          LOG       MD        TRUE     ""         渗透率
+INPUT SW            sw            NAME_REAL      ""      SW                    ""          LOG       V/V       TRUE     ""         含水饱和度
+INPUT VSH           vsh           NAME_REAL      ""      VSH                   ""          LOG       V/V       TRUE     ""         泥质含量
+INPUT RESULT        result        NAME_ALPHA*32  ""      RESULT                ""          LOG       ALPHA*32  TRUE     ""         解释结论

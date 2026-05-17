@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+# python loglan
+# 砂层与储层段成果表统计程序
+# 读取SAND(0/1)和RESERVOIR(0/1)标记曲线，识别砂层和储层段
+# 统计各段曲线平均值，按22n-Results模板格式输出Excel成果表
+# 输出：Excel成果表（不回写Geolog）
+
+import geolog
+import numpy as np
+import math
+
+# 尝试导入openpyxl（Excel导出功能需要）
+openpyxl_available = False
+try:
+    import openpyxl
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+    from openpyxl.utils import get_column_letter
+    openpyxl_available = True
+except ImportError:
+    pass
+
+if geolog.gettable():
+
+    n = len(depth)
+
+    # ================================================================
+    # 1. 参数验证
+    # ================================================================
+    try:
+        min_thickness = max(0.1, min(float(min_thickness), 5.0))
+    except:
+        min_thickness = 0.3
+
+    # ================================================================
+    # 2. 有效数据筛选
+    # ================================================================
+    valid_mask = ~np.isnan(depth)
+    n_valid = int(np.sum(valid_mask))
+
+    if n_valid < 2:
+        print("有效数据不足，无法进行统计")
+        geolog.stop()
+        exit()
+
+    depth_v = depth[valid_mask]
+    valid_indices = np.where(valid_mask)[0]
+
+    # 读取SAND标记曲线（0/1整数）
+    sand_v = np.zeros(n_valid, dtype=np.int64)
+    if sand is not None:
+        try:
+            sand_raw = sand[valid_mask]
+            sand_v = np.where(np.isnan(sand_raw.astype(float)), 0, sand_raw.astype(np.int64))
+        except:
+            sand_v = np.zeros(n_valid, dtype=np.int64)
+
+    # 读取RESERVOIR标记曲线（0/1整数）
+    res_v = np.zeros(n_valid, dtype=np.int64)
+    if reservoir is not None:
+        try:
+            res_raw = reservoir[valid_mask]
+            res_v = np.where(np.isnan(res_raw.astype(float)), 0, res_raw.astype(np.int64))
+        except:
+            res_v = np.zeros(n_valid, dtype=np.int64)
+
+    # 读取层位曲线
+    formation_v = None
+    try:
+        if formation is not None:
+            formation_raw = formation[valid_mask]
+            formation_v = np.array([str(s).strip() if str(s).strip() != "" and str(s).strip().lower() != "nan" else "" for s in formation_raw])
+        else:
+            formation_v = np.full(n_valid, "", dtype='U32')
+    except:
+        formation_v = np.full(n_valid, "", dtype='U32')
+
+    # 读取解释结论曲线
+    result_v = None
+    try:
+        if result is not None:
+            result_raw = result[valid_mask]
+            result_v = np.array([str(s).strip() if str(s).strip() != "" and str(s).strip().lower() != "nan" else "" for s in result_raw])
+        else:
+            result_v = np.full(n_valid, "", dtype='U32')
+    except:
+        result_v = np.full(n_valid, "", dtype='U32')
+
+    # 读取数值曲线
+    rt_v = rt[valid_mask] if rt is not None else np.full(n_valid, math.nan)
+    por_v = por[valid_mask] if por is not None else np.full(n_valid, math.nan)
+    perm_v = perm[valid_mask] if perm is not None else np.full(n_valid, math.nan)
+    sw_v = sw[valid_mask] if sw is not None else np.full(n_valid, math.nan)
+    vsh_v = vsh[valid_mask] if vsh is not None else np.full(n_valid, math.nan)
+
+    # ================================================================
+    # 3. 识别SAND砂层段（连续SAND=1的区域）
+    # ================================================================
+    sand_intervals = []  # [(top_idx, bot_idx, top_depth, bot_depth, thickness)]
+    in_sand = False
+    sand_start = -1
+
+    for i in range(n_valid):
+        if sand_v[i] >= 1 and not in_sand:
+            sand_start = i
+            in_sand = True
+        elif (sand_v[i] == 0 or i == n_valid - 1) and in_sand:
+            sand_end = i if sand_v[i] == 0 else i
+            if sand_v[i] >= 1:
+                sand_end = i
+            else:
+                sand_end = i - 1
+            if sand_start <= sand_end:
+                s_top = depth_v[sand_start]
+                s_bot = depth_v[sand_end]
+                s_thick = s_bot - s_top
+                if s_thick >= min_thickness:
+                    sand_intervals.append((sand_start, sand_end, s_top, s_bot, s_thick))
+            in_sand = False
+
+    print(f"识别到 {len(sand_intervals)} 个砂层段（最小厚度 {min_thickness}m）")
+
+    # ================================================================
+    # 4. 在每个SAND段内识别RESERVOIR储层子段
+    # ================================================================
+    # 辅助函数：取区间内曲线平均值
+    def calc_avg(arr, lo, hi):
+        vals = arr[lo:hi + 1]
+        valid = vals[~np.isnan(vals)]
+        if len(valid) == 0:
+            return None
+        return float(np.nanmean(valid))
+
+    # 辅助函数：取区间内字符串曲线的优势值（出现最多的非空值）
+    def calc_mode_str(arr, lo, hi):
+        vals = arr[lo:hi + 1]
+        non_empty = [v for v in vals if v.strip() != ""]
+        if len(non_empty) == 0:
+            return ""
+        from collections import Counter
+        return Counter(non_empty).most_common(1)[0][0]
+
+    # 辅助函数：四舍五入
+    def rd(v, decimals=2):
+        if v is None:
+            return None
+        try:
+            return round(float(v), decimals)
+        except:
+            return v
+
+    # 构建输出行列表
+    # 每行: (sand_top, sand_bot, sand_thick, res_top, res_bot, res_thick, netpay,
+    #        rt_avg, por_avg, perm_avg, sw_avg, vsh_avg, interval, res_result, has_reservoir)
+    output_rows = []  # list of dicts
+    sand_no = 0
+
+    for (s_start, s_end, s_top, s_bot, s_thick) in sand_intervals:
+        sand_no += 1
+
+        # 在SAND段内识别RESERVOIR子段
+        res_sub_intervals = []  # [(res_start, res_end, res_top, res_bot, res_thick)]
+        in_res = False
+        res_start = -1
+
+        for i in range(s_start, s_end + 1):
+            if res_v[i] >= 1 and not in_res:
+                res_start = i
+                in_res = True
+            elif ((res_v[i] == 0 or i == s_end) and in_res):
+                if res_v[i] >= 1:
+                    res_end = i
+                else:
+                    res_end = i - 1
+                if res_start <= res_end:
+                    r_top = depth_v[res_start]
+                    r_bot = depth_v[res_end]
+                    r_thick = r_bot - r_top
+                    if r_thick >= min_thickness:
+                        res_sub_intervals.append((res_start, res_end, r_top, r_bot, r_thick))
+                in_res = False
+
+        # 获取SAND段的层位
+        sand_interval = calc_mode_str(formation_v, s_start, s_end)
+
+        if len(res_sub_intervals) > 0:
+            # 有储层子段：每个子段一行
+            for ri, (r_start, r_end, r_top, r_bot, r_thick) in enumerate(res_sub_intervals):
+                row = {
+                    "sand_top": rd(s_top, 3),
+                    "sand_bot": rd(s_bot, 3),
+                    "sand_thick": rd(s_thick, 3),
+                    "res_top": rd(r_top, 3),
+                    "res_bot": rd(r_bot, 3),
+                    "res_thick": rd(r_thick, 3),
+                    "netpay": rd(r_thick, 3),
+                    "rt_avg": rd(calc_avg(rt_v, r_start, r_end), 1),
+                    "por_avg": rd(calc_avg(por_v, r_start, r_end), 1),
+                    "perm_avg": rd(calc_avg(perm_v, r_start, r_end), 1),
+                    "sw_avg": rd(calc_avg(sw_v, r_start, r_end), 1),
+                    "vsh_avg": rd(calc_avg(vsh_v, r_start, r_end), 1),
+                    "interval": sand_interval,
+                    "res_result": calc_mode_str(result_v, r_start, r_end),
+                    "has_reservoir": True,
+                    "is_first_in_sand": (ri == 0),
+                    "n_res_in_sand": len(res_sub_intervals)
+                }
+                output_rows.append(row)
+        else:
+            # 无储层子段：一行，NETPAY=0
+            row = {
+                "sand_top": rd(s_top, 3),
+                "sand_bot": rd(s_bot, 3),
+                "sand_thick": rd(s_thick, 3),
+                "res_top": rd(s_top, 3),
+                "res_bot": rd(s_bot, 3),
+                "res_thick": rd(s_thick, 3),
+                "netpay": 0,
+                "rt_avg": rd(calc_avg(rt_v, s_start, s_end), 1),
+                "por_avg": rd(calc_avg(por_v, s_start, s_end), 1),
+                "perm_avg": rd(calc_avg(perm_v, s_start, s_end), 1),
+                "sw_avg": rd(calc_avg(sw_v, s_start, s_end), 1),
+                "vsh_avg": rd(calc_avg(vsh_v, s_start, s_end), 1),
+                "interval": sand_interval,
+                "res_result": calc_mode_str(result_v, s_start, s_end),
+                "has_reservoir": False,
+                "is_first_in_sand": True,
+                "n_res_in_sand": 1
+            }
+            output_rows.append(row)
+
+    print(f"生成 {len(output_rows)} 行成果数据")
+
+    # ================================================================
+    # 5. 获取井名
+    # ================================================================
+    well_name = ""
+    try:
+        import os
+        if os.environ.get("PG_WELL"):
+            well_name = os.environ["PG_WELL"]
+    except:
+        pass
+
+    # ================================================================
+    # 6. 导出Excel成果表（按22n-Results模板格式）
+    # ================================================================
+    excel_output = ""
+    try:
+        excel_output = str(excel_path).strip()
+    except:
+        excel_output = ""
+
+    if not excel_output:
+        excel_output = "./sand_reservoir_results.xlsx"
+
+    excel_exported = False
+    if openpyxl_available and len(output_rows) > 0:
+        try:
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Sheet1"
+
+            # --- 表头（双行） ---
+            # 第1行
+            headers_r1 = [
+                "WELL", "INTERVAL", "SAND DEPTH", None, "SAND THICKNESS",
+                "RESERVOIR DEPTH", None, "RESERVOIR THICKNESS",
+                "NETPAY", "RT", "POR", "PERM", "SW", "VSH", "RESULT"
+            ]
+            # 第2行
+            headers_r2 = [
+                None, None, "m", None, "m",
+                "m", "m", "m", "m",
+                "ohmm", "%", "md", "%", "%", None
+            ]
+
+            for c, h in enumerate(headers_r1, 1):
+                ws.cell(row=1, column=c, value=h)
+            for c, h in enumerate(headers_r2, 1):
+                ws.cell(row=2, column=c, value=h)
+
+            # 合并表头
+            ws.merge_cells('A1:A2')   # WELL
+            ws.merge_cells('B1:B2')   # INTERVAL
+            ws.merge_cells('C1:D1')   # SAND DEPTH
+            ws.merge_cells('C2:D2')   # m
+            ws.merge_cells('E1:E2')   # SAND THICKNESS
+            ws.merge_cells('F1:G1')   # RESERVOIR DEPTH
+            ws.merge_cells('H1:H2')   # RESERVOIR THICKNESS
+            ws.merge_cells('I1:I2')   # NETPAY
+            ws.merge_cells('J1:J2')   # RT
+            ws.merge_cells('K1:K2')   # POR
+            ws.merge_cells('L1:L2')   # PERM
+            ws.merge_cells('M1:M2')   # SW
+            ws.merge_cells('N1:N2')   # VSH
+            ws.merge_cells('O1:O2')   # RESULT
+
+            # 表头样式
+            header_font = Font(bold=True, size=10)
+            header_align = Alignment(horizontal='center', vertical='center')
+            thin_border = Border(
+                left=Side(style='thin'), right=Side(style='thin'),
+                top=Side(style='thin'), bottom=Side(style='thin')
+            )
+            for row in ws.iter_rows(min_row=1, max_row=2, min_col=1, max_col=15):
+                for cell in row:
+                    cell.font = header_font
+                    cell.alignment = header_align
+                    cell.border = thin_border
+
+            # --- 数据行 ---
+            current_row = 3
+            i = 0
+            while i < len(output_rows):
+                row_data = output_rows[i]
+                n_res = row_data["n_res_in_sand"]
+
+                if n_res > 1 and row_data["has_reservoir"]:
+                    # 多个储层子段：需要合并A-E列
+                    first_row = current_row
+                    last_row = current_row + n_res - 1
+
+                    for j in range(n_res):
+                        r = output_rows[i + j]
+                        data_row = current_row + j
+
+                        if j == 0:
+                            # 首行写SAND级信息
+                            ws.cell(row=data_row, column=1, value=well_name if well_name else "")
+                            ws.cell(row=data_row, column=2, value=r["interval"])
+                        else:
+                            ws.cell(row=data_row, column=1, value=None)
+                            ws.cell(row=data_row, column=2, value=None)
+
+                        # SAND DEPTH (C-D): 首行写，合并
+                        if j == 0:
+                            ws.cell(row=data_row, column=3, value=r["sand_top"])
+                            ws.cell(row=data_row, column=4, value=r["sand_bot"])
+                            ws.cell(row=data_row, column=5, value=r["sand_thick"])
+                        else:
+                            ws.cell(row=data_row, column=3, value=None)
+                            ws.cell(row=data_row, column=4, value=None)
+                            ws.cell(row=data_row, column=5, value=None)
+
+                        # RESERVOIR DEPTH (F-G): 每行写
+                        ws.cell(row=data_row, column=6, value=r["res_top"])
+                        ws.cell(row=data_row, column=7, value=r["res_bot"])
+                        ws.cell(row=data_row, column=8, value=r["res_thick"])
+                        ws.cell(row=data_row, column=9, value=r["netpay"])
+                        ws.cell(row=data_row, column=10, value=r["rt_avg"])
+                        ws.cell(row=data_row, column=11, value=r["por_avg"])
+                        ws.cell(row=data_row, column=12, value=r["perm_avg"])
+                        ws.cell(row=data_row, column=13, value=r["sw_avg"])
+                        ws.cell(row=data_row, column=14, value=r["vsh_avg"])
+                        ws.cell(row=data_row, column=15, value=r["res_result"] if r["res_result"] else None)
+
+                    # 合并SAND级列
+                    for mc in [1, 2, 3, 4, 5]:
+                        cl = get_column_letter(mc)
+                        ws.merge_cells(f'{cl}{first_row}:{cl}{last_row}')
+
+                    current_row = last_row + 1
+                    i += n_res
+                else:
+                    # 单行（无储层或仅一个储层子段）
+                    ws.cell(row=current_row, column=1, value=well_name if well_name else "")
+                    ws.cell(row=current_row, column=2, value=row_data["interval"])
+                    ws.cell(row=current_row, column=3, value=row_data["sand_top"])
+                    ws.cell(row=current_row, column=4, value=row_data["sand_bot"])
+                    ws.cell(row=current_row, column=5, value=row_data["sand_thick"])
+                    ws.cell(row=current_row, column=6, value=row_data["res_top"])
+                    ws.cell(row=current_row, column=7, value=row_data["res_bot"])
+                    ws.cell(row=current_row, column=8, value=row_data["res_thick"])
+                    ws.cell(row=current_row, column=9, value=row_data["netpay"])
+                    ws.cell(row=current_row, column=10, value=row_data["rt_avg"])
+                    ws.cell(row=current_row, column=11, value=row_data["por_avg"])
+                    ws.cell(row=current_row, column=12, value=row_data["perm_avg"])
+                    ws.cell(row=current_row, column=13, value=row_data["sw_avg"])
+                    ws.cell(row=current_row, column=14, value=row_data["vsh_avg"])
+                    ws.cell(row=current_row, column=15, value=row_data["res_result"] if row_data["res_result"] else None)
+
+                    current_row += 1
+                    i += 1
+
+            # --- 数据行样式 ---
+            data_font = Font(size=10)
+            data_align = Alignment(horizontal='center', vertical='center')
+            for row in ws.iter_rows(min_row=3, max_row=current_row - 1, min_col=1, max_col=15):
+                for cell in row:
+                    cell.font = data_font
+                    cell.alignment = data_align
+                    cell.border = thin_border
+
+            # --- 列宽 ---
+            col_widths = {
+                'A': 13, 'B': 13, 'C': 13, 'D': 13, 'E': 14,
+                'F': 13, 'G': 11, 'H': 14, 'I': 13, 'J': 13,
+                'K': 13, 'L': 13, 'M': 13, 'N': 13, 'O': 13
+            }
+            for col_letter, width in col_widths.items():
+                ws.column_dimensions[col_letter].width = width
+
+            # --- 冻结窗格 ---
+            ws.freeze_panes = 'A3'
+
+            # --- 保存 ---
+            wb.save(excel_output)
+            print(f"Excel成果表已导出到: {excel_output}")
+            excel_exported = True
+
+        except Exception as e:
+            print(f"Excel导出失败: {e}")
+            import traceback
+            traceback.print_exc()
+
+    if not excel_exported:
+        print("Excel导出失败，请检查openpyxl库是否可用")
+
+    # ================================================================
+    # 7. 统计信息
+    # ================================================================
+    n_sand = len(sand_intervals)
+    total_sand_thick = sum(s[4] for s in sand_intervals)
+    n_res_rows = sum(1 for r in output_rows if r["has_reservoir"])
+    total_res_thick = sum(r["res_thick"] for r in output_rows if r["has_reservoir"] and r["res_thick"] is not None)
+    total_netpay = sum(r["netpay"] for r in output_rows if r["netpay"] is not None)
+
+    print(f"\n=== 统计摘要 ===")
+    print(f"砂层段数: {n_sand}")
+    print(f"砂层总厚度: {rd(total_sand_thick, 1)}m")
+    print(f"储层行数: {n_res_rows}")
+    print(f"储层总厚度: {rd(total_res_thick, 1)}m")
+    print(f"NETPAY总计: {rd(total_netpay, 1)}m")
+    print(f"成果表行数: {len(output_rows)}")
+
