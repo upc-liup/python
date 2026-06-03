@@ -1,0 +1,699 @@
+# -*- coding: gbk -*-
+# encoding=utf-8
+#!/usr/bin/env python3
+# python loglan by pengliu@emerson.com
+# When referencing Geolog variables in a Python script, names must always be lower case.
+
+# Imports
+import geolog
+import os
+import sys
+from struct import *
+import numpy as np
+from scipy.interpolate import interp1d
+
+import tkinter as tk
+from tkinter import filedialog, messagebox
+import tkinter.filedialog as fd
+
+
+class ProgressBar:
+    """简单的进度条显示"""
+    def __init__(self, total=100, prefix='Progress', width=50):
+        self.total = total
+        self.prefix = prefix
+        self.width = width
+        self.current = 0
+        
+    def update(self, current=None, message=''):
+        if current is not None:
+            self.current = current
+        else:
+            self.current += 1
+            
+        percent = self.current / self.total
+        filled = int(self.width * percent)
+        bar = '█' * filled + '?' * (self.width - filled)
+        
+        if message:
+            sys.stdout.write(f'\r{self.prefix}: |{bar}| {percent*100:.1f}% {message}')
+        else:
+            sys.stdout.write(f'\r{self.prefix}: |{bar}| {percent*100:.1f}%')
+        sys.stdout.flush()
+        
+        if self.current >= self.total:
+            sys.stdout.write('\n')
+            
+    def __enter__(self):
+        return self
+        
+    def __exit__(self, *args):
+        self.update(self.total)
+
+
+class wishelper:
+    """WIS文件处理类"""
+    
+    def __init__(self, fs):
+        self.datatype = 'IhlfdsHL'
+        self.headfmt = "4H4L32s"
+        self.objentryfmt = "16sl2h4L32s"
+        self.channlefmt = "8s16s16s2H2f2H"
+        self.channle_dimfmt = "8s8s16s2f3L2H"
+        self.fhd = fs
+        self.headerinfo = self.get_header()
+        self.get_objectinfo()
+
+    def get_header(self):
+        self.fhd.seek(10)
+        buff = self.fhd.read(calcsize(self.headfmt))
+        hfields = list(unpack(self.headfmt, buff))
+        hfields.pop(-1)
+        hdinfo = {'MachineType': hfields[0],
+                  'MaxObjectNumber': hfields[1],
+                  'ObjectNumber': hfields[2],
+                  'BlockLen': hfields[3],
+                  'EntryOffset': hfields[4],
+                  'DataOffset': hfields[5],
+                  'TimeCreate': hfields[6],
+                  }
+        return hdinfo
+
+    def get_objectinfo(self):
+        rs1 = calcsize(self.objentryfmt)
+        self.objlist = []
+        self.tablelist = {}
+        self.flowlist = {}
+        self.channellist = {}
+        self.channelinfo = {}
+        self.tableinfo = {}
+        self.flowinfo = {}
+        self.depthinfo = []
+        std = 99999
+        end = 0
+        stp = 0.125
+
+        for i in range(self.headerinfo['ObjectNumber']):
+            self.fhd.seek(rs1 * i + self.headerinfo['EntryOffset'])
+            buff = self.fhd.read(rs1)
+            fields = list(unpack(self.objentryfmt, buff))
+            if fields[2] == 0: continue
+            dfsss = fields[0].decode('gb18030', 'ignore').split('\x00')[0]
+            fields[0] = dfsss.upper()
+            if len(fields[0]) == 0: continue
+            fields.pop(-1)
+            self.objlist.append(fields)
+            if fields[2] == 1:
+                self.channellist[fields[0]] = fields
+                self.channelinfo[fields[0]] = self.getchannelinfo(fields[0])
+                std = min(std, self.getchannelinfo(fields[0])[3])
+                end = max(end, self.getchannelinfo(fields[0])[4])
+                if self.getchannelinfo(fields[0])[5] > 0:
+                    stp = min(stp, self.getchannelinfo(fields[0])[5])
+            if fields[2] == 2:
+                self.tablelist[fields[0]] = fields
+                self.tableinfo[fields[0]] = self.gettabinfo(fields[0])
+            if fields[2] == 3:
+                self.flowlist[fields[0]] = fields
+                self.flowinfo[fields[0]] = self.getflowinfo(fields[0])
+        self.depthinfo = [std, end, stp]
+
+    def getchannelinfo(self, rnm):
+        self.fhd.seek(self.channellist[rnm][4])
+        rsc = calcsize(self.channlefmt)
+        bff = self.fhd.read(rsc)
+        fdac = self.trimx(list(unpack(self.channlefmt, bff)), 3)
+        dimens = fdac[-1]
+        rscd = calcsize(self.channle_dimfmt)
+        bff = self.fhd.read(rscd)
+        fdacm = list(unpack(self.channle_dimfmt, bff))
+        return [self.channellist[rnm][0], self.channellist[rnm][4], fdac[0].decode('gb18030', 'ignore'),
+                round(fdacm[3], 3), round(fdacm[3], 3) + fdacm[5] * float(fdacm[4]), float(fdacm[4]), dimens]
+
+    def gettabinfo(self, rnm):
+        self.fhd.seek(self.tablelist[rnm][4])
+        channlefmt = "2L"
+        rsc = calcsize(channlefmt)
+        bff = self.fhd.read(rsc)
+        if len(bff) < rsc:
+            return [self.tablelist[rnm][0], self.tablelist[rnm][4], 0, 0]
+        fdac = list(unpack(channlefmt, bff))
+        return [self.tablelist[rnm][0], self.tablelist[rnm][4], fdac[0], fdac[1]]
+
+    def getflowinfo(self, rnm):
+        self.fhd.seek(self.flowlist[rnm][4])
+        fmt = "L"
+        rscx = calcsize(fmt)
+        bff = self.fhd.read(rscx)
+        flen, = list(unpack(fmt, bff))
+        return [self.flowlist[rnm][0], self.flowlist[rnm][4], flen]
+
+    def trimx(self, ls, po):
+        return [xx[:xx.find(b'\x00')] for xx in ls[:po]] + ls[po:]
+
+    def trim0(self, ls):
+        return [xx.decode('gb18030', 'ignore').replace('\x00', '') if type(xx) == bytes else xx for xx in ls]
+
+    def readchannel(self, rnm):
+        obji = rnm
+        self.fhd.seek(self.channellist[obji][4])
+        rsc = calcsize(self.channlefmt)
+        bff = self.fhd.read(rsc)
+        fdac = list(unpack(self.channlefmt, bff))
+        rscd = calcsize(self.channle_dimfmt)
+        bff = self.fhd.read(rscd)
+        fdacm = list(unpack(self.channle_dimfmt, bff))
+
+        datapos = self.channellist[obji][4] + self.headerinfo['BlockLen']
+        self.fhd.seek(datapos)
+        datafmf = "f"
+        tmprs = calcsize(datafmf)
+        ts = calcsize(str(fdacm[5]) + 'f')
+        bigda = np.array(unpack(str(fdacm[5]) + 'f', self.fhd.read(ts)))
+        dasize = fdacm[5] * tmprs
+
+        xd = np.arange(round(fdacm[3], 3), round(fdacm[3], 3) + fdacm[5] * float(fdacm[4]), float(fdacm[4]))
+        biga = np.where(bigda > -900, bigda, 0)
+        np.round(biga, 4, biga)
+        return xd, biga
+
+    def readtable(self, tname):
+        obji = tname
+        self.fhd.seek(self.tablelist[obji][4])
+        channlefmt = "2L"
+        rsc = calcsize(channlefmt)
+        bff = self.fhd.read(rsc)
+        if len(bff) < rsc:
+            fdac = [0, 0]
+        else:
+            fdac = list(unpack(channlefmt, bff))
+        tablefmt = "32s2HL"
+        rscx = calcsize(tablefmt)
+        vlfmt1 = ''
+        cols = []
+        colname = []
+        for xstp in range(fdac[1]):
+            bff = self.fhd.read(rscx)
+            tabcols = self.trimx(list(unpack(tablefmt, bff)), 1)
+            tm = self.datatype[tabcols[1] - 1]
+            if tm == 's': tm = str(tabcols[2]) + tm
+            vlfmt1 += tm
+            colname.append(tabcols[0])
+
+        cols.append(colname)
+        rslen = calcsize(vlfmt1)
+        for k in range(fdac[0]):
+            bff = self.fhd.read(rslen)
+            tbx = self.trim0(list(unpack(vlfmt1, bff)))
+            cols.append(tbx)
+        return cols
+
+    def readflow(self, fname):
+        self.fhd.seek(self.flowlist[fname][4])
+        fmt = "L"
+        rscx = calcsize(fmt)
+        bff = self.fhd.read(rscx)
+        flen, = list(unpack(fmt, bff))
+        fmt = str(flen) + "s"
+        self.fhd.seek(self.flowlist[fname][4] + rscx)
+        bff = self.fhd.read(calcsize(fmt))
+        fstr, = list(unpack(fmt, bff))
+        return fstr.decode('gb18030', 'ignore')
+
+    def get_well_header(self):
+        well_name = "UNKNOWN"
+        try:
+            tabdata = self.tablelist.get('STRING_CONST', None)
+            if tabdata:
+                self.fhd.seek(tabdata[4])
+                tablefmt = "32s2HL"
+                rscx = calcsize(tablefmt)
+                for _ in range(10):
+                    bff = self.fhd.read(rscx)
+                    if len(bff) < rscx:
+                        break
+                    tabcols = list(unpack(tablefmt, bff))
+                    name = tabcols[0].decode('gb18030', 'ignore').replace('\x00', '').strip()
+                    if name == 'WN' or name == 'WELL_NAME':
+                        well_name = tabcols[1].decode('gb18030', 'ignore').replace('\x00', '').strip()
+                        break
+        except:
+            pass
+        return well_name
+
+    def channel2unl_multiset(self, filename=None):
+        """导出多数据集UNL格式"""
+        std = self.depthinfo[0]
+        end = self.depthinfo[1]
+        stp = round(self.depthinfo[2], 5)
+        
+        well_name = self.get_well_header()
+        if not well_name or well_name == "UNKNOWN":
+            if filename:
+                well_name = os.path.splitext(os.path.basename(filename))[0]
+            else:
+                well_name = "UNKNOWN"
+        
+        depth = np.arange(std // stp * stp, end + stp, stp)
+        errtrack = ""
+        errdepth = ""
+        
+        unl_lines = []
+        unl_lines.append("*HEADER  GEOLOG LOG Geolog Dump File")
+        
+        # WELL_HEADER 常量
+        unl_lines.append("*CONSTANTS")
+        unl_lines.append(f" HOLE = {well_name} /* ")
+        unl_lines.append(f" UNIQUE_WELL_ID = {well_name} /* Well Name")
+        unl_lines.append(f" HOLE_NAME = {well_name} /* WELL")
+        
+        well_header_constants = {}
+        for tname in sorted(self.tablelist.keys()):
+            if tname.endswith('_CONST') or tname.endswith('_const'):
+                try:
+                    tabdata = self.readtable(tname)
+                    if len(tabdata) > 1 and len(tabdata[0]) >= 2:
+                        for row in tabdata[1:]:
+                            name = str(row[0]).strip()
+                            value = str(row[1]).strip() if len(row) > 1 else ""
+                            if name:
+                                well_header_constants[name] = value
+                except:
+                    pass
+        
+        for name, value in well_header_constants.items():
+            if name in ['SURFACE_ELEV', 'ELEV_MEAS_REF', 'DRILLED_DEPTH', 'TD', 'DEPTH_BOTTOM',
+                         'TVD_BOTTOM', 'TVD_MIN_REPEAT', 'X_LOCATION', 'Y_LOCATION',
+                         'XOFFSET_BOTTOM', 'YOFFSET_BOTTOM']:
+                try:
+                    float_val = float(value)
+                    unl_lines.append(f" {name} = {float_val} /*  (METRES) DOUBLE")
+                except:
+                    unl_lines.append(f" {name} = {value} /* ")
+            else:
+                unl_lines.append(f" {name} = {value} /* ")
+        
+        # WIRE 数据集
+        unl_lines.append("*CONSTANTS")
+        unl_lines.append("SET = WIRE /* ")
+        unl_lines.append("*NAMES")
+        unl_lines.append("DEPTH METRES DOUBLE ")
+        
+        channel_units = {
+            'GR': 'GAPI', 'AC': 'US/M', 'DT': 'US/F', 'RL': 'OHMM', 'RT': 'OHMM',
+            'RN': 'OHMM', 'RX': 'OHMM', 'SP': 'MV', 'CFL': 'MA', 'DFL': 'G/C3',
+            'DEN': 'G/C3', 'RHOB': 'G/C3', 'NPHI': 'V/V', 'PHI': 'V/V',
+            'CALI': 'IN', 'BS': 'IN', 'POR': 'V/V', 'SW': 'V/V', 'SO': 'V/V'
+        }
+        
+        channel_data = {}
+        for chn in sorted(self.channellist.keys()):
+            if chn.find('%') == -1 and chn not in channel_data:
+                dlog, vlog = self.readchannel(chn)
+                dlog = np.array(dlog)
+                vlog = np.array(vlog)
+                
+                if len(dlog) != len(vlog):
+                    errtrack = errtrack + chn + ","
+                    errdepth = errdepth + str(round(abs(len(dlog) - len(vlog)) * round(self.channelinfo[chn][5], 5), 3)) + ","
+                    dlog = dlog[:min(len(dlog), len(vlog))]
+                    vlog = vlog[:min(len(dlog), len(vlog))]
+                
+                unit = channel_units.get(chn.upper(), '')
+                if unit == '':
+                    unit = 'REAL'
+                channel_data[chn] = (dlog, vlog, unit)
+                unl_lines.append(f"{chn} {unit} REAL ")
+        
+        unl_lines.append("*DATA")
+        
+        sorted_channels = sorted(channel_data.keys())
+        if len(sorted_channels) > 0:
+            for i in range(len(depth)):
+                row_data = [depth[i]]
+                for chn in sorted_channels:
+                    dlog, vlog, unit = channel_data[chn]
+                    idx = np.where(np.abs(dlog - depth[i]) < stp / 2)[0]
+                    if len(idx) > 0:
+                        val = vlog[idx[0]]
+                        if val < -999 or np.isnan(val):
+                            row_data.append(-1e38)
+                        else:
+                            row_data.append(val)
+                    else:
+                        row_data.append(-1e38)
+                formatted_row = []
+                for val in row_data:
+                    if abs(val) >= 1e37 or val == -1e38:
+                        formatted_row.append(" -1e38")
+                    else:
+                        formatted_row.append(f" {val:.6g}")
+                unl_lines.append(''.join(formatted_row))
+        
+        # 表数据
+        for tname in sorted(self.tablelist.keys()):
+            if tname.endswith('_CONST') or tname.endswith('_const'):
+                continue
+            
+            try:
+                tabdata = self.readtable(tname)
+                if len(tabdata) < 2 or len(tabdata[0]) == 0:
+                    continue
+                
+                col_names = tabdata[0]
+                data_rows = tabdata[1:]
+                
+                if len(data_rows) == 0:
+                    continue
+                
+                set_name = tname.strip().replace(' ', '_')
+                
+                unl_lines.append("*CONSTANTS")
+                unl_lines.append(f"SET = {set_name} /* ")
+                unl_lines.append("*NAMES")
+                
+                cleaned_col_names = []
+                for cn in col_names:
+                    cn_str = str(cn).strip()
+                    if cn_str.startswith("b'") and cn_str.endswith("'"):
+                        cn_str = cn_str[2:-1]
+                    elif cn_str.startswith('b"') and cn_str.endswith('"'):
+                        cn_str = cn_str[2:-1]
+                    cleaned_col_names.append(cn_str)
+                
+                depth_col_idx = -1
+                edep_col_idx = -1
+                depth_col_type = ''
+                for ci, cn in enumerate(cleaned_col_names):
+                    cn_upper = cn.upper().strip()
+                    if cn_upper == 'SDEP':
+                        depth_col_idx = ci
+                        depth_col_type = 'TOPS'
+                    elif cn_upper == 'EDEP':
+                        edep_col_idx = ci
+                    elif cn_upper in ['DEPTH', 'DEPT', 'DEP'] and depth_col_idx < 0:
+                        depth_col_idx = ci
+                        depth_col_type = 'POINT'
+                
+                if depth_col_type == 'TOPS' and depth_col_idx >= 0:
+                    merged_rows = []
+                    for row in data_rows:
+                        sdep_row = list(row)
+                        sdep_val = str(row[depth_col_idx]).strip() if depth_col_idx < len(row) else ''
+                        edep_row = ['' for _ in range(len(row))]
+                        if edep_col_idx >= 0 and edep_col_idx < len(row):
+                            edep_val = str(row[edep_col_idx]).strip()
+                            if edep_val and edep_val != '-999' and edep_val != '-999.25':
+                                edep_row[depth_col_idx] = edep_val
+                                try:
+                                    merged_rows.append((float(edep_val), edep_row))
+                                except ValueError:
+                                    pass
+                        try:
+                            merged_rows.append((float(sdep_val), sdep_row))
+                        except ValueError:
+                            merged_rows.append((0.0, sdep_row))
+                    merged_rows.sort(key=lambda x: x[0])
+                    filtered_rows = []
+                    for depth_val, row in merged_rows:
+                        if depth_val == 0.0:
+                            has_data = False
+                            for ci, val in enumerate(row):
+                                if ci == depth_col_idx or ci == edep_col_idx:
+                                    continue
+                                if str(val).strip() not in ('', '-999', '-999.25'):
+                                    has_data = True
+                                    break
+                            if not has_data:
+                                continue
+                        filtered_rows.append((depth_val, row))
+                    data_rows = [r[1] for r in filtered_rows]
+                    if edep_col_idx >= 0:
+                        for i in range(len(data_rows)):
+                            if edep_col_idx < len(data_rows[i]):
+                                data_rows[i].pop(edep_col_idx)
+                        cleaned_col_names.pop(edep_col_idx)
+                        if edep_col_idx < depth_col_idx:
+                            depth_col_idx -= 1
+                
+                col_types = []
+                for ci, cn in enumerate(cleaned_col_names):
+                    cn_str = cn.strip()
+                    cn_upper = cn_str.upper()
+                    
+                    is_depth_col = (ci == depth_col_idx)
+                    
+                    if cn_upper == 'SDEP':
+                        cn_str = 'DEPTH_TOP'
+                    elif cn_upper in ['DEPTH', 'DEPT', 'DEP'] and is_depth_col:
+                        cn_str = 'DEPTH_POINT'
+                    
+                    is_numeric = True
+                    is_integer = True
+                    
+                    for row in data_rows:
+                        val = str(row[ci]).strip() if ci < len(row) else ''
+                        if val == '' or val == '0' or val == '-999' or val == '-999.25':
+                            continue
+                        try:
+                            float_val = float(val)
+                            if float_val != int(float_val):
+                                is_integer = False
+                        except:
+                            is_numeric = False
+                            is_integer = False
+                            break
+                    
+                    if is_depth_col:
+                        col_types.append((ci, cn_str, 'METRES', 'DOUBLE'))
+                    elif is_numeric and not is_integer:
+                        col_types.append((ci, cn_str, '', 'REAL'))
+                    elif is_integer:
+                        col_types.append((ci, cn_str, '', 'LONG'))
+                    else:
+                        max_len = 1
+                        for row in data_rows:
+                            val = str(row[ci]).strip() if ci < len(row) else ''
+                            max_len = max(max_len, len(val))
+                        max_len = max(max_len, 8)
+                        col_types.append((ci, cn_str, '', f'ALPHA*{max_len}'))
+                
+                if depth_col_idx >= 0 and depth_col_idx != 0:
+                    for i, (orig_ci, _, _, _) in enumerate(col_types):
+                        if orig_ci == depth_col_idx:
+                            depth_col = col_types.pop(i)
+                            col_types.insert(0, depth_col)
+                            break
+                
+                for ci_n, (orig_ci, cn_str, unit, dtype) in enumerate(col_types):
+                    if unit:
+                        unl_lines.append(f"{cn_str} {unit} {dtype} ")
+                    else:
+                        unl_lines.append(f"{cn_str} '' {dtype} ")
+                    if ci_n == 0 and depth_col_idx >= 0:
+                        unl_lines.append(f"$, INTERPOLATION={depth_col_type}")
+                        unl_lines.append("$, LOGGED_DIRECTION=DOWN")
+                
+                unl_lines.append("*DATA")
+                for row in data_rows:
+                    formatted_vals = []
+                    for orig_ci, cn_str, unit, dtype in col_types:
+                        val = str(row[orig_ci]).strip() if orig_ci < len(row) else ''
+                        if val.startswith("b'") and val.endswith("'"):
+                            val = val[2:-1]
+                        elif val.startswith('b"') and val.endswith('"'):
+                            val = val[2:-1]
+                        
+                        if dtype.startswith('DOUBLE') or dtype == 'REAL' or dtype == 'LONG':
+                            if val == '' or val == '-999' or val == '-999.25':
+                                formatted_vals.append(" -1e38")
+                            else:
+                                try:
+                                    float_val = float(val)
+                                    if dtype == 'LONG':
+                                        formatted_vals.append(f" {int(float_val)}")
+                                    else:
+                                        formatted_vals.append(f" {float_val:.6g}")
+                                except:
+                                    formatted_vals.append(" -1e38")
+                        elif dtype.startswith('ALPHA'):
+                            if val == '' or val == '-999' or val == '-999.25':
+                                formatted_vals.append(" ''")
+                            else:
+                                val_escaped = val.replace("'", "''")
+                                formatted_vals.append(f" '{val_escaped}'")
+                        else:
+                            formatted_vals.append(f" {val}")
+                    unl_lines.append(''.join(formatted_vals))
+            
+            except Exception as e:
+                print(f"Warning: Failed to export table {tname}: {e}")
+                continue
+        
+        # 文本数据
+        for fname_key in sorted(self.flowlist.keys()):
+            try:
+                flow_text = self.readflow(fname_key)
+                if not flow_text or len(flow_text.strip()) == 0:
+                    continue
+                
+                set_name = fname_key.strip().replace(' ', '_')
+                
+                flow_lines = flow_text.split('\n')
+                flow_lines = [line.strip() for line in flow_lines if line.strip()]
+                
+                if len(flow_lines) == 0:
+                    continue
+                
+                unl_lines.append("*CONSTANTS")
+                unl_lines.append(f"SET = {set_name} /* ")
+                unl_lines.append("*NAMES")
+                unl_lines.append("DEPTH METRES DOUBLE ")
+                unl_lines.append("CONTENT '' ALPHA*256 ")
+                unl_lines.append("*DATA")
+                
+                for idx, line in enumerate(flow_lines):
+                    depth_val = -1e38
+                    line_escaped = line.replace("'", "''")
+                    if len(line_escaped) > 256:
+                        line_escaped = line_escaped[:256]
+                    unl_lines.append(f" -1e38 '{line_escaped}'")
+            
+            except Exception as e:
+                print(f"Warning: Failed to export flow {fname_key}: {e}")
+                continue
+        
+        return unl_lines, errtrack, errdepth
+
+
+def select_wis_files():
+    """选择多个WIS文件"""
+    root = tk.Tk()
+    root.withdraw()
+    files = filedialog.askopenfilenames(
+        title='选择WIS文件',
+        filetypes=[('WIS文件', '*.wis'), ('所有文件', '*.*')],
+        multiple=True
+    )
+    root.destroy()
+    if files:
+        return list(files)
+    return []
+
+
+def select_output_file():
+    """选择输出UNL文件"""
+    root = tk.Tk()
+    root.withdraw()
+    f = fd.asksaveasfilename(
+        title='保存UNL文件',
+        defaultextension='.unl',
+        filetypes=[('UNL文件', '*.unl'), ('所有文件', '*.*')]
+    )
+    root.destroy()
+    return f
+
+
+def open_directory(path):
+    """打开文件所在目录"""
+    if os.name == 'nt':
+        os.startfile(os.path.dirname(path))
+    elif sys.platform == 'darwin':
+        os.system(f'open "{os.path.dirname(path)}"')
+    else:
+        os.system(f'xdg-open "{os.path.dirname(path)}"')
+
+
+def batch_convert(well_files, out_file):
+    """批量转换"""
+    errtrack = ""
+    errdepth = ""
+    
+    all_unl_lines = []
+    total = len(well_files)
+    
+    print(f"开始转换 {total} 个文件...")
+    progress = ProgressBar(total=total, prefix='转换进度')
+    
+    for idx, well_file in enumerate(well_files):
+        progress.update(idx + 1, os.path.basename(well_file))
+        
+        try:
+            wish = wishelper(open(well_file, "rb"))
+            unl_lines, t, d = wish.channel2unl_multiset(well_file)
+            
+            if len(t) > 0:
+                errtrack = errtrack + t
+                errdepth = errdepth + d
+            
+            all_unl_lines.extend(unl_lines)
+            wish.fhd.close()
+            
+        except Exception as e:
+            print(f"\nError processing {well_file}: {e}")
+            continue
+    
+    progress.update(total)
+    
+    # 写入输出文件
+    parent_dir = os.path.dirname(out_file)
+    if not os.path.exists(parent_dir):
+        os.makedirs(parent_dir)
+    
+    with open(out_file, 'w', encoding='gbk', errors='replace') as f:
+        f.write('\n'.join(all_unl_lines))
+    
+    print(f"\n已保存到: {out_file}")
+    print(f"转换完成: {total} 个井")
+    
+    if len(errtrack) > 0:
+        print(f"\n警告: 以下曲线可能存在深度偏移: {errtrack}")
+    
+    return errtrack, errdepth
+
+
+def main():
+    print("=" * 50)
+    print("WIS to UNL 批量转换工具")
+    print("=" * 50)
+    print()
+    
+    print("步骤1: 选择WIS文件")
+    well_files = select_wis_files()
+    
+    if not well_files:
+        print("未选择文件，退出")
+        return
+    
+    print(f"已选择 {len(well_files)} 个文件")
+    for f in well_files:
+        print(f"  - {os.path.basename(f)}")
+    print()
+    
+    print("步骤2: 选择输出位置")
+    out_file = select_output_file()
+    
+    if not out_file:
+        print("未选择输出位置，退出")
+        return
+    
+    if not out_file.endswith('.unl'):
+        out_file += '.unl'
+    
+    print(f"输出文件: {out_file}")
+    print()
+    
+    print("步骤3: 开始转换...")
+    print()
+    
+    errtrack, errdepth = batch_convert(well_files, out_file)
+    
+    print()
+    print("步骤4: 打开输出目录...")
+    open_directory(out_file)
+    print("完成!")
+
+
+if __name__ == '__main__':
+    main()
+
