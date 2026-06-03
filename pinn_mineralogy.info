@@ -1,0 +1,19 @@
+# spec : 
+LANGUAGE = PYTHON
+DESCRIPTION = "PINN mineralogy prediction from well logs"
+DESCRIPTION_DETAIL = "\# PINN Mineralogy Prediction\n\n\#\# Overview\nThis program applies a pre-trained Physics-Informed Neural Network (PINN) to predict mineral volumes and porosity from standard well log curves.\n\n\#\# Input Curves\n- `gr`: Gamma Ray (GAPI)\n- `den`: Density (G/CC)\n- `nphi`: Neutron Porosity (V/V)\n- `dtco`: Compressional Slowness (US/F)\n- `rt`: Resistivity (OHMM)\n\n\#\# Output Curves\n- `quartz`: Quartz volume fraction (V/V)\n- `feldspar`: Feldspar volume fraction (V/V)\n- `calcite`: Calcite volume fraction (V/V)\n- `porosity`: Porosity volume fraction (V/V)\n\nAll outputs sum to 1 (volume closure constraint enforced by SoftMax).\n\n\#\# Adjustable Parameters\n- `model_path`: Path to the pre-trained PINN model file (.npz)\n  - Default: pinn_model.npz"
+MARKDOWN = Yes
+MODE:  ARG:         VAR:         TYPE:     REPEAT: DEFAULT: VALIDATION:        LOCATION: UNIT: VISIBLE: TAB_LABEL: COMMENT=
+#====  ====         ====         =====     ======= ======== ===========        ========= ===== ======== ========== ========                          
+INPUT  FILE_IN      file_in      FILE      ""      ""       ""                 ""        ""    TRUE     ""         "Input table (pipe)."
+INPUT  FILE_OUT     file_out     FILE      ""      ""       ""                 ""        ""    TRUE     ""         "Output table (pipe)."
+INPUT  MODEL_PATH   model_path   NAME_ALPHA*128 ""    pinn_model.npz ""        CONSTANT  ALPHA*128 TRUE  ""         "Path to PINN model .npz file"
+INPUT  GR           gr           NAME_REAL ""      GR       ""                 LOG       GAPI  TRUE     ""         "Gamma ray curve"
+INPUT  DEN          den          NAME_REAL ""      DEN      ""                 LOG       G/CC  TRUE     ""         "Density curve"
+INPUT  NPHI         nphi         NAME_REAL ""      NPHI     ""                 LOG       V/V   TRUE     ""         "Neutron porosity curve"
+INPUT  DTCO         dtco         NAME_REAL ""      DTCO     ""                 LOG       US/F  TRUE     ""         "Compressional slowness curve"
+INPUT  RT           rt           NAME_REAL ""      RT       ""                 LOG       OHMM  TRUE     ""         "Resistivity curve"
+OUTPUT QUARTZ       quartz       NAME_REAL ""      QUARTZ   ""                 LOG       V/V   TRUE     ""         "Quartz volume fraction"
+OUTPUT FELDSPAR     feldspar     NAME_REAL ""      FELDSPAR ""                 LOG       V/V   TRUE     ""         "Feldspar volume fraction"
+OUTPUT CALCITE      calcite      NAME_REAL ""      CALCITE  ""                 LOG       V/V   TRUE     ""         "Calcite volume fraction"
+OUTPUT POROSITY     porosity     NAME_REAL ""      POROSITY ""                 LOG       V/V   TRUE     ""         "Porosity volume fraction"

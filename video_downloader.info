@@ -1,0 +1,11 @@
+# spec : Multi-site video downloader (Bilibili/Douyin/Kuaishou/Xiaohongshu/YouTube)
+LANGUAGE = PYTHON
+DESCRIPTION = "Multi-site video downloader (Bilibili/Douyin/Kuaishou/Xiaohongshu/YouTube)"
+DESCRIPTION_DETAIL = "\# Multi-Site Video Downloader\n\n\#\# Overview\nDownload videos from multiple websites using yt-dlp. Supports Bilibili, Douyin, Kuaishou, Xiaohongshu, and YouTube with site-specific format optimization.\n\n\#\# Parameters\n- `video_url`\: Full URL of the video to download\n- `save_path`\: Directory path to save the downloaded video file\n- `site_option`\: Target video website for format optimization\n\n\#\# Site Options\n- `auto`\: Auto-detect from URL (default)\n- `bilibili`\: Bilibili\n- `douyin`\: Douyin \n- `kuaishou`\: Kuaishou \n- `xhs`\: Xiaohongshu\n- `yt`\: YouTube"
+MARKDOWN = Yes
+MODE: ARG:        VAR:        TYPE:          REPEAT: DEFAULT:    VALIDATION:                               LOCATION: UNIT:     VISIBLE: TAB_LABEL: COMMENT=
+#==== ====        ====        =====          ======= ========    ===========                               ========= =====     ======== ========== ========                
+INPUT FILE_IN     file_in     FILE           ""      ""          ""                                        ""        ""        TRUE     ""         "Input table (pipe)."
+INPUT SITE_OPTION site_option ALPHA*32       ""      auto        auto,bilibili,douyin,kuaishou,xhs,youtube PARAMETER ALPHA*32  TRUE     ""         "Site option"
+INPUT VIDEO_URL   video_url   ALPHA*512      ""      ""          ""                                        PARAMETER ALPHA*512 TRUE     ""         "Video URL to download"
+INPUT SAVE_PATH   save_path   NAME_ALPHA*256 ""      ./downloads ""                                        CONSTANT  ALPHA*256 TRUE     ""         "Save directory path"

@@ -1,0 +1,69 @@
+# spec : 试油分段与射孔位置优化设计 
+LANGUAGE = PYTHON
+DESCRIPTION = "试油分段与射孔位置优化设计 "
+DESCRIPTION_DETAIL = "\# 试油分段与射孔位置优化设计\n\n\#\# 概述\n本程序基于裂缝可靠性评价和裂缝滑移风险等级评估，以精细化分段分簇、实现缝控体积最优化、规避压裂复杂为原则，自动优选射孔位置、设计段长及簇间距离。\n\n\#\# 处理流程\n1. 识别断层位置，上下避射指定距离\n2. 识别狗腿度异常点，标记避射区\n3. 识别固井质量差段，标记避射区\n4. 识别严重漏失段，上下避射\n5. 识别套管接箍位置，上下避射指定距离\n6. 全局统筹分段：以多级裂缝段为锚点，弹性调整段长，确保裂缝段完整落入分段\n7. 破裂压力差超限段自动拆分\n8. 动态簇间距布簇(8-12m)，应力匹配优选射孔点\n9. 输出分段结果和射孔簇设计到Geolog数据库和Excel\n\n\#\# 分段原则\n- **裂缝段优先原则**：全局统筹多级裂缝段位置，以裂缝段为锚点规划分段边界，确保每个裂缝段完整落入一个分段，在目标段长合理范围内伸缩\n- **均质化原则**：储层物性、工程参数相近井段划为同一段；优先将地层破裂压力相近的井段归为同一段\n- **断层管控原则**：断点上下各20m严格避射；桥塞坐封位置优先规避断点、高狗腿度点、破裂压力异常点\n- **风险集中管控原则**：裂缝滑移中/高风险段、高狗腿度井段尽量集中划为同一段，灵活调整段长\n- 段内破裂压力差不超过设定阈值\n\n\#\# 射孔原则\n- **均匀布设原则**：段内各簇沿井段均匀布设，严格避开套管接箍位置\n- **簇间距范围**：8-12m，根据段内条件动态确定\n- **边界约束**：首簇距段顶、末簇距段底≥4m\n- **裂缝发育段适配**：裂缝发育井段增大簇间距、减少簇数\n- **断层/裂缝带适配**：小角度相交断层及裂缝带附近增大簇间距、减少簇数\n- **应力匹配原则**：段内各簇破裂压力差值≤6MPa，优先选择破裂压力低值点布簇\n- **井漏管控**：漏失严重位置专项设计；小型漏失点上下10m严禁射孔\n- **禁忌避射**：应力差异大层界面、套管接箍、狗腿度>3°井段、固井质量不合格段\n\n\#\# 可调参数\n- \\`seg_len_base\\`\: 目标段长(m)，默认70\n- \\`seg_len_min\\`\: 最小段长(m)，默认65\n- \\`seg_len_max\\`\: 最大段长(m)，默认75\n- \\`cluster_spacing_min\\`\: 簇间距下限(m)，默认8\n- \\`cluster_spacing_max\\`\: 簇间距上限(m)，默认12\n- \\`cluster_length\\`\: 簇长(m)，默认0.5\n- \\`clusters_per_seg\\`\: 每段簇数，默认6\n- \\`cluster_boundary_dist\\`\: 簇距段边界距离(m)，默认4\n- \\`fault_avoid\\`\: 断层避射距离(m)，默认20\n- \\`leak_avoid\\`\: 漏失避射距离(m)，默认10\n- \\`coupling_avoid\\`\: 接箍避射距离(m)，默认0.3\n- \\`dogleg_thr\\`\: 狗腿度阈值(deg/30m)，默认3\n- \\`bp_diff_max\\`\: 段内最大破裂压力差(MPa)，默认6\n- \\`risk_high_thr\\`\: 高风险等级阈值，默认3\n- \\`risk_mid_thr\\`\: 中风险等级阈值，默认2\n- \\`cement_thr\\`\: 固井质量差阈值(0-1)，默认0.3\n- \\`leak_thr\\`\: 漏失量阈值(m3/h)，默认5\n- \\`excel_path\\`\: Excel输出路径(空则不导出)"
+MARKDOWN = Yes
+MODE:  ARG:                  VAR:                  TYPE:         REPEAT: DEFAULT:                          VALIDATION:       LOCATION: UNIT:    VISIBLE: TAB_LABEL: COMMENT=
+#====  ====                  ====                  =====         ======= ========                          ===========       ========= =====    ======== ========== ========                          
+INPUT  FILE_IN               file_in               FILE          ""      ""                                ""                ""        ""       TRUE     ""         "Input table (pipe)."
+INPUT  FILE_OUT              file_out              FILE          ""      ""                                ""                ""        ""       TRUE     ""         "Output table (pipe)."
+INPUT  SET_OUT               set_out               ALPHA*16      ""      PERF_DESIGN                       ""                PARAMETER ALPHA*16 TRUE     ""         ""
+INPUT  SEG_TYPE_STANDARD     seg_type_standard     NAME_ALPHA*16 ""      标准情况                          标准情况,简单原则 CONSTANT  ALPHA*16 TRUE     ""         分段类型划分标准
+INPUT  EXCEL_PATH            excel_path            NAME_ALPHA*64 ""      ./reports/perforation_result.xlsx ""                CONSTANT  ALPHA*64 TRUE     ""         "Excel输出路径 (空则不导出)"
+INPUT  SEG_LEN_BASE          seg_len_base          NAME_REAL     ""      70                                ""                CONSTANT  METRES   TRUE     ""         目标段长
+INPUT  SEG_LEN_MIN           seg_len_min           NAME_REAL     ""      65                                ""                CONSTANT  METRES   TRUE     ""         最小段长
+INPUT  SEG_LEN_MAX           seg_len_max           NAME_REAL     ""      75                                ""                CONSTANT  METRES   TRUE     ""         最大段长
+INPUT  SEG_LEN_MAX_N         seg_len_max_n         NAME_REAL     ""      1.1                               ""                CONSTANT  ""       TRUE     ""         最大段长倍数N
+INPUT  CLUSTER_SPACING_MIN   cluster_spacing_min   NAME_REAL     ""      8                                 ""                CONSTANT  METRES   TRUE     ""         簇间距下限
+INPUT  CLUSTER_SPACING_MAX   cluster_spacing_max   NAME_REAL     ""      20                                ""                CONSTANT  METRES   TRUE     ""         簇间距上限
+INPUT  CLUSTER_LENGTH        cluster_length        NAME_REAL     ""      0.5                               ""                CONSTANT  METRES   TRUE     ""         簇长
+INPUT  CLUSTERS_PER_SEG      clusters_per_seg      NAME_INT      ""      6                                 ""                CONSTANT  ""       TRUE     ""         每段簇数
+INPUT  CLUSTER_BOUNDARY_DIST cluster_boundary_dist NAME_REAL     ""      4                                 ""                CONSTANT  METRES   FALSE    ""         簇距段边界距离
+INPUT  FAULT_AVOID           fault_avoid           NAME_REAL     ""      20                                ""                CONSTANT  METRES   FALSE    ""         断层避射距离
+INPUT  LEAK_AVOID            leak_avoid            NAME_REAL     ""      10                                ""                CONSTANT  METRES   FALSE    ""         漏失避射距离
+INPUT  DOGLEG_THR            dogleg_thr            NAME_REAL     ""      3                                 ""                CONSTANT  DEG      FALSE    ""         "狗腿度阈值 (deg/30m)"
+INPUT  BP_DIFF_MAX           bp_diff_max           NAME_REAL     ""      6                                 ""                CONSTANT  MPa      FALSE    ""         段内最大破裂压力差
+INPUT  RISK_HIGH_THR         risk_high_thr         NAME_REAL     ""      3                                 ""                CONSTANT  ""       FALSE    ""         高风险等级阈值
+INPUT  RISK_MID_THR          risk_mid_thr          NAME_REAL     ""      2                                 ""                CONSTANT  ""       FALSE    ""         中风险等级阈值
+INPUT  CEMENT_THR            cement_thr            NAME_REAL     ""      0.3                               ""                CONSTANT  ""       FALSE    ""         固井质量差阈值
+INPUT  LEAK_THR              leak_thr              NAME_REAL     ""      5                                 ""                CONSTANT  M3/H     FALSE    ""         漏失量阈值
+INPUT  COUPLING_AVOID        coupling_avoid        NAME_REAL     ""      0.3                               ""                CONSTANT  METRES   FALSE    ""         接箍避射距离
+INPUT  FORMATION             formation             NAME_ALPHA*32 ""      TOPS.TOPS                         ""                LOG       ALPHA*32 TRUE     ""         层位
+INPUT  GR                    gr                    NAME_REAL     ""      GR                                ""                LOG       GAPI     TRUE     ""         自然伽马
+INPUT  GAS_CONTENT           gas_content           NAME_REAL     ""      WIRE_QT.TG                        ""                LOG       ""       TRUE     ""         总含气量
+INPUT  TOC                   toc                   NAME_REAL     ""      TOC                               ""                LOG       ""       TRUE     ""         有机碳含量
+INPUT  POROSITY              porosity              NAME_REAL     ""      PHIT                              ""                LOG       %        TRUE     ""         孔隙度
+INPUT  PERMEABILITY          permeability          NAME_REAL     ""      PERM                              ""                LOG       MD       TRUE     ""         渗透率
+INPUT  WATER_SATURATION      water_saturation      NAME_REAL     ""      SW                                ""                LOG       %        TRUE     ""         含水饱和度
+INPUT  BRITTLE_MINERAL       brittle_mineral       NAME_REAL     ""      BRIT                              ""                LOG       ""       TRUE     ""         脆性矿物含量
+INPUT  CARBONATE             carbonate             NAME_REAL     ""      VOL_CALCITE                       ""                LOG       ""       TRUE     ""         碳酸盐岩含量
+INPUT  SILICA                silica                NAME_REAL     ""      VOL_QUARTZ                        ""                LOG       ""       TRUE     ""         硅质含量
+INPUT  CLAY                  clay                  NAME_REAL     ""      VSH                               ""                LOG       ""       TRUE     ""         粘土含量
+INPUT  YOUNGS_MODULUS        youngs_modulus        NAME_REAL     ""      YMOD                              ""                LOG       ""       TRUE     ""         杨氏模量
+INPUT  SH_MIN                sh_min                NAME_REAL     ""      SHMIN                             ""                LOG       ""       TRUE     ""         最小水平应力
+INPUT  SH_MAX                sh_max                NAME_REAL     ""      SHMAX                             ""                LOG       ""       TRUE     ""         最大水平应力
+INPUT  DEPTH                 depth                 NAME_REAL     ""      DEPTH                             ""                LOG       METRES   TRUE     ""         测量深度
+INPUT  BREAK_PRESSURE        break_pressure        NAME_REAL     ""      RESULT_OUT.PF                     ""                LOG       MPa      TRUE     ""         地层破裂压力
+INPUT  RISK_LEVEL            risk_level            NAME_INT      ""      FRAC_LEVEL.LEVEL                  ""                LOG       ""       TRUE     ""         裂缝风险等级
+INPUT  DOGLEG                dogleg                NAME_REAL     ""      REFERENCE.DOGLEG                  ""                LOG       DEG      TRUE     ""         "狗腿度 (deg/30m)"
+INPUT  FAULT_FLAG            fault_flag            NAME_INT      ""      FAULT_FLAG.FLAG                   ""                LOG       ""       TRUE     ""         "断层标志 (1\=断点)"
+INPUT  CEMENT_QUALITY        cement_quality        NAME_ALPHA*16 ""      CEMENT_QUAL.CEMENT                ""                LOG       ALPHA*16 TRUE     ""         "固井质量 (好/中等/差/不确定)"
+INPUT  LEAK_RATE             leak_rate             NAME_REAL     ""      0                                 ""                LOG       M3/H     TRUE     ""         漏失量
+INPUT  COUPLING_FLAG         coupling_flag         NAME_INT      ""      CASING_COLLAR.FLAG                ""                LOG       ""       TRUE     ""         "套管接箍标志 (1\=接箍)"
+INPUT  MF_STAGE              mf_stage              NAME_ALPHA*16 ""      FRAC_LEVEL.MF                     ""                LOG       ALPHA*16 TRUE     ""         "多级裂缝段标记 (非空表示裂缝段)"
+OUTPUT DEPTH_OUT             depth_out             NAME_REAL     ""      DEPTH                             ""                LOG       METRES   TRUE     ""         深度
+OUTPUT AVOID_FLAG            avoid_flag            NAME_INT      ""      AVOID_FLAG                        ""                LOG       ""       TRUE     ""         避射标志
+OUTPUT AVOID_REASON          avoid_reason          NAME_ALPHA*64 ""      AVOID_REASON                      ""                LOG       ALPHA*64 TRUE     ""         避射原因
+OUTPUT SEG_NO                seg_no                NAME_INT      ""      SEG_NO                            ""                LOG       ""       TRUE     ""         段号
+OUTPUT SEG_TOP               seg_top               NAME_REAL     ""      SEG_TOP                           ""                LOG       METRES   TRUE     ""         段顶深
+OUTPUT SEG_BOT               seg_bot               NAME_REAL     ""      SEG_BOT                           ""                LOG       METRES   TRUE     ""         段底深
+OUTPUT SEG_LEN               seg_len               NAME_REAL     ""      SEG_LEN                           ""                LOG       METRES   TRUE     ""         段长
+OUTPUT SEG_RISK              seg_risk              NAME_INT      ""      SEG_RISK                          ""                LOG       ""       TRUE     ""         段风险等级
+OUTPUT SEG_BP_AVG            seg_bp_avg            NAME_REAL     ""      SEG_BP_AVG                        ""                LOG       MPa      TRUE     ""         段平均破裂压力
+OUTPUT SEG_BP_DIFF           seg_bp_diff           NAME_REAL     ""      SEG_BP_DIFF                       ""                LOG       MPa      TRUE     ""         段内破裂压力差
+OUTPUT CLUSTER_NO            cluster_no            NAME_INT      ""      CLUSTER_NO                        ""                LOG       ""       TRUE     ""         簇号
+OUTPUT CLUSTER_TOP           cluster_top           NAME_REAL     ""      CLUSTER_TOP                       ""                LOG       METRES   TRUE     ""         簇顶深
+OUTPUT CLUSTER_BOT           cluster_bot           NAME_REAL     ""      CLUSTER_BOT                       ""                LOG       METRES   TRUE     ""         簇底深
+OUTPUT PERF_FLAG             perf_flag             NAME_INT      ""      PERF_FLAG                         ""                LOG       ""       TRUE     ""         射孔标志
+OUTPUT SEG_CATEGORY          seg_category          NAME_ALPHA*16 ""      SEG_CATEGORY                      ""                LOG       ALPHA*16 TRUE     ""         分段类别
+OUTPUT CLUSTER_COUNT         cluster_count         NAME_INT      ""      CLUSTER_COUNT                     ""                LOG       ""       TRUE     ""         射孔簇数量

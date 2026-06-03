@@ -1,0 +1,19 @@
+# spec : GR-NPHI-DEN 测井相自动识别
+LANGUAGE = PYTHON
+DESCRIPTION = "基于GR-NPHI-DEN的测井相自动识别程序"
+DESCRIPTION_DETAIL = "\# GR-NPHI-DEN 测井相自动识别程序\n@2026 pengliu\@emerson.com\n\n\#\# 概述\n本程序利用GR（自然伽马）、NPHI（中子孔隙度）和DEN（密度）三条曲线，通过规则分类或KMeans聚类方法自动识别测井相。支持砂岩、泥质砂岩、泥岩、石灰岩、白云岩、煤层、硬石膏等岩性类型的自动划分。\n\n\#\# 分类方法\n通过 \\`method\\` 参数选择\:\n- \\`rule\\`\: 基于规则的分类（默认）\n  1. GR区分泥岩与砂岩\n  2. NPHI-DEN交会图识别岩性（砂岩/石灰岩/白云岩/煤层/硬石膏）\n- \\`cluster\\`\: KMeans无监督聚类\n  1. 对GR、NPHI、DEN进行标准化\n  2. 使用KMeans聚类算法自动分组\n  3. 输出聚类编号\n\n\#\# 规则分类判据\n| 测井相 | 代码 | GR判据 | DEN判据 | NPHI判据 |\n|--------|------|--------|---------|----------|\n| 砂岩 | 1 | <GR\\_SAND | ≤2.65 | 任意 |\n| 泥质砂岩 | 2 | GR\\_SAND~GR\\_SHALE | 任意 | 任意 |\n| 泥岩 | 3 | ≥GR\\_SHALE | 任意 | 任意 |\n| 石灰岩 | 4 | <GR\\_SAND | 2.65~2.8 | 任意 |\n| 白云岩 | 5 | <GR\\_SAND | 2.8~2.95 | 任意 |\n| 煤层 | 6 | <GR\\_SAND | <2.0 | >0.3 |\n| 硬石膏 | 7 | <GR\\_SAND | >2.9 | <0.05 |\n| 未知 | 0 | - | - | - |\n\n\#\# 输入曲线\n- \\`gr\\`\: 自然伽马 (GAPI)\n- \\`nphi\\`\: 中子孔隙度 (V/V)\n- \\`den\\`\: 密度 (G/CC)\n- \\`depth\\`\: 深度 (METRES)\n\n\#\# 输出曲线\n- \\`facies\\_code\\`\: 测井相代码（1-7，0为未知）\n- \\`facies\\_name\\`\: 测井相名称"
+MARKDOWN = Yes
+MODE:  ARG:           VAR:           TYPE:         REPEAT: DEFAULT:    VALIDATION:              LOCATION: UNIT:    VISIBLE: TAB_LABEL: COMMENT=
+#====  ====           ====           =====         ======= ========    ===========              ========= =====    ======== ========== ========                          
+INPUT  FILE_IN        file_in        FILE          ""      ""          ""                       ""        ""       TRUE     ""         "Input table (pipe)."
+INPUT  FILE_OUT       file_out       FILE          ""      ""          ""                       ""        ""       TRUE     ""         "Output table (pipe)."
+INPUT  METHOD         method         NAME_ALPHA*8  ""      rule        rule,cluster             CONSTANT  ALPHA*8  TRUE     ""         "分类方法 (rule/cluster)"
+INPUT  N_CLUSTERS     n_clusters     NAME_INT      ""      5           ""                       CONSTANT  ""       TRUE     ""         "聚类数（仅cluster方法）"
+INPUT  GR_SAND        gr_sand        NAME_REAL     ""      45.0        ""                       CONSTANT  GAPI     TRUE     ""         "纯砂岩GR上限"
+INPUT  GR_SHALE       gr_shale       NAME_REAL     ""      75.0        ""                       CONSTANT  GAPI     TRUE     ""         "泥岩GR下限"
+INPUT  DEPTH          depth          NAME_REAL     ""      DEPTH       ""                       LOG       METRES   TRUE     ""         "深度"
+INPUT  GR             gr             NAME_REAL     ""      GR          ""                       LOG       GAPI     TRUE     ""         "自然伽马"
+INPUT  NPHI           nphi           NAME_REAL     ""      NPHI        ""                       LOG       V/V      TRUE     ""         "中子孔隙度"
+INPUT  DEN            den            NAME_REAL     ""      DEN         ""                       LOG       G/CC     TRUE     ""         "密度"
+OUTPUT FACIES_CODE    facies_code    NAME_INT      ""      FACIES_CODE ""                       LOG       ""       TRUE     ""         "测井相代码"
+OUTPUT FACIES_NAME    facies_name    NAME_ALPHA*32 ""      FACIES_NAME ""                       LOG       ALPHA*32 TRUE     ""         "测井相名称"

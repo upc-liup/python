@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+# python loglan
+
+import geolog
+import yt_dlp
+import os
+import math
+
+# Load parameters from Geolog
+if geolog.gettable():
+
+    # Site-specific yt-dlp format optimization
+    site_config = {
+        "auto": {},
+        "bilibili": {"format": "bv*+ba/b"},
+        "douyin": {"format": "best"},
+        "kuaishou": {"format": "best"},
+        "xhs": {"format": "best"},
+        "youtube": {"format": "bestvideo+bestaudio/best"},
+    }
+
+    # Validate site_option
+    valid_sites = ["auto", "bilibili", "douyin", "kuaishou", "xhs", "youtube"]
+    if site_option not in valid_sites:
+        print(f"Invalid site option: {site_option}, using auto")
+        site_option = "auto"
+
+    # Validate video_url
+    if not video_url:
+        print("Error: video_url is empty")
+    else:
+        # Build yt-dlp options
+        ydl_opts = {
+            "outtmpl": os.path.join(save_path, "%(title)s.%(ext)s"),
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "writesubtitles": True,
+            "subtitleslangs": ["zh-CN", "en"],
+            "quiet": False,
+            "no_warnings": False,
+        }
+        ydl_opts.update(site_config.get(site_option, {}))
+
+        # Create save directory if needed
+        if not os.path.exists(save_path):
+            os.makedirs(save_path)
+
+        # Execute download
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                print(f"\nDownloading from: {site_option}")
+                print(f"URL: {video_url}")
+                print(f"Save to: {save_path}\n")
+                ydl.download([video_url])
+                print(f"\nDownload complete: saved to {save_path}")
+        except Exception as e:
+            print(f"Download failed: {e}")
+
+    geolog.puttable()
+

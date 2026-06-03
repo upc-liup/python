@@ -1,0 +1,1666 @@
+#!/usr/bin/env python3
+# python loglan
+# 试油分段与射孔位置优化设计程序
+# 基于裂缝可靠性评价和裂缝滑移风险等级，优选射孔位置、设计段长及簇间距离
+# 核心特性：全局统筹多级裂缝段位置，以裂缝段为锚点弹性划分段边界
+# 输入曲线: depth, break_pressure, risk_level, dogleg, fault_flag, cement_quality, leak_rate, coupling_flag, mf_stage,
+#            formation, gr, gas_content, toc, porosity, permeability, water_saturation, brittle_mineral, carbonate, silica, clay, youngs_modulus, sh_min, sh_max
+# 输出变量: AVOID_FLAG, AVOID_REASON, SEG_NO, SEG_TOP, SEG_BOT, SEG_LEN,
+#           SEG_RISK, SEG_BP_AVG, SEG_BP_DIFF, CLUSTER_NO, CLUSTER_TOP,
+#           CLUSTER_BOT, PERF_FLAG, SEG_CATEGORY, CLUSTER_COUNT
+
+import geolog
+import numpy as np
+import math
+
+# 尝试导入pandas和openpyxl（Excel导出功能需要）
+pd_available = False
+try:
+    import pandas as pd
+    pd_available = True
+except ImportError:
+    pass
+
+openpyxl_available = False
+try:
+    import openpyxl
+    openpyxl_available = True
+except ImportError:
+    pass
+
+if geolog.gettable():
+
+    n = len(depth)
+
+    # ================================================================
+    # 0. 初始化输出数组
+    # ================================================================
+    depth_out = depth.copy()
+    avoid_flag = np.zeros(n, dtype=np.int64)
+    avoid_reason = np.full(n, "", dtype='U64')
+    seg_no = np.zeros(n, dtype=np.int64)
+    seg_top = np.full(n, math.nan, dtype=np.float64)
+    seg_bot = np.full(n, math.nan, dtype=np.float64)
+    seg_len = np.full(n, math.nan, dtype=np.float64)
+    seg_risk = np.zeros(n, dtype=np.int64)
+    seg_bp_avg = np.full(n, math.nan, dtype=np.float64)
+    seg_bp_diff = np.full(n, math.nan, dtype=np.float64)
+    cluster_no = np.zeros(n, dtype=np.int64)
+    cluster_top = np.full(n, math.nan, dtype=np.float64)
+    cluster_bot = np.full(n, math.nan, dtype=np.float64)
+    perf_flag = np.zeros(n, dtype=np.int64)
+    seg_category = np.full(n, "", dtype='U16')
+    cluster_count = np.zeros(n, dtype=np.int64)
+
+    # ================================================================
+    # 1. 参数验证与范围限制
+    # ================================================================
+    try:
+        seg_len_base = max(40.0, min(float(seg_len_base), 120.0))
+    except:
+        seg_len_base = 73.0
+
+    try:
+        seg_len_min = max(30.0, min(float(seg_len_min), seg_len_base))
+    except:
+        seg_len_min = 67.0
+
+    try:
+        seg_len_max = max(seg_len_base, min(float(seg_len_max), 150.0))
+    except:
+        seg_len_max = 80.0
+
+    try:
+        cluster_spacing_min = max(5.0, min(float(cluster_spacing_min), 15.0))
+    except:
+        cluster_spacing_min = 8.0
+
+    try:
+        cluster_spacing_max = max(cluster_spacing_min, min(float(cluster_spacing_max), 20.0))
+    except:
+        cluster_spacing_max = 12.0
+
+    try:
+        cluster_length = max(0.3, min(float(cluster_length), 2.0))
+    except:
+        cluster_length = 0.5
+
+    try:
+        clusters_per_seg = max(2, min(int(clusters_per_seg), 10))
+    except:
+        clusters_per_seg = 6
+
+    try:
+        fault_avoid = max(5.0, min(float(fault_avoid), 50.0))
+    except:
+        fault_avoid = 20.0
+
+    try:
+        leak_avoid = max(3.0, min(float(leak_avoid), 30.0))
+    except:
+        leak_avoid = 10.0
+
+    try:
+        dogleg_thr = max(1.0, min(float(dogleg_thr), 10.0))
+    except:
+        dogleg_thr = 3.0
+
+    try:
+        bp_diff_max = max(2.0, min(float(bp_diff_max), 15.0))
+    except:
+        bp_diff_max = 6.0
+
+    try:
+        risk_high_thr = max(1, min(int(risk_high_thr), 5))
+    except:
+        risk_high_thr = 3
+
+    try:
+        risk_mid_thr = max(1, min(int(risk_mid_thr), risk_high_thr))
+    except:
+        risk_mid_thr = 2
+
+    try:
+        cement_thr = max(0.1, min(float(cement_thr), 0.9))
+    except:
+        cement_thr = 0.3
+
+    try:
+        leak_thr = max(1.0, min(float(leak_thr), 50.0))
+    except:
+        leak_thr = 5.0
+
+    try:
+        coupling_avoid = max(0.5, min(float(coupling_avoid), 20.0))
+    except:
+        coupling_avoid = 3.0
+
+    try:
+        cluster_boundary_dist = max(2.0, min(float(cluster_boundary_dist), 10.0))
+    except:
+        cluster_boundary_dist = 4.0
+
+    try:
+        seg_len_max_n = max(1.0, min(float(seg_len_max_n), 2.0))
+    except:
+        seg_len_max_n = 1.1
+
+    # 分段类型划分标准：标准情况 / 简单原则
+    try:
+        seg_type_standard = str(seg_type_standard).strip()
+        if seg_type_standard not in ("标准情况", "简单原则"):
+            seg_type_standard = "标准情况"
+    except:
+        seg_type_standard = "标准情况"
+
+    # ================================================================
+    # 2. 有效数据筛选
+    # ================================================================
+    valid_mask = ~np.isnan(depth)
+    n_valid = np.sum(valid_mask)
+
+    if n_valid < 10:
+        print("有效数据不足10个点，无法进行分段设计")
+        geolog.puttable()
+        geolog.stop()
+        exit()
+
+    depth_v = depth[valid_mask]
+    valid_indices = np.where(valid_mask)[0]
+
+    # 计算平均采样率
+    if n_valid > 1:
+        sample_rate = np.median(np.diff(depth_v))
+    else:
+        sample_rate = 0.1524
+
+    # 安全获取曲线数据（允许缺失）
+    bp_v = break_pressure[valid_mask] if break_pressure is not None else np.full(n_valid, math.nan)
+    risk_v = risk_level[valid_mask].astype(float) if risk_level is not None else np.full(n_valid, 1.0)
+    dogleg_v = dogleg[valid_mask] if dogleg is not None else np.full(n_valid, 0.0)
+    fault_v = fault_flag[valid_mask].astype(float) if fault_flag is not None else np.full(n_valid, 0.0)
+    # 固井质量（字符型：好/中等/差/不确定）
+    cement_v = np.full(n_valid, "", dtype='U16')
+    try:
+        if cement_quality is not None:
+            cement_raw = cement_quality[valid_mask]
+            cement_v = np.array([str(s).strip() if str(s).strip() != "" and str(s).strip().lower() != "nan" else "" for s in cement_raw])
+        else:
+            cement_v = np.full(n_valid, "", dtype='U16')
+    except:
+        cement_v = np.full(n_valid, "", dtype='U16')
+
+    leak_v = leak_rate[valid_mask] if leak_rate is not None else np.full(n_valid, 0.0)
+    coupling_v = coupling_flag[valid_mask].astype(float) if coupling_flag is not None else np.full(n_valid, 0.0)
+
+    # 读取多级裂缝数据（字符型，非空表示裂缝段标记）
+    mf_stage_v = None
+    try:
+        if mf_stage is not None:
+            mf_stage_raw = mf_stage[valid_mask]
+            mf_stage_v = np.array([str(s).strip() if str(s).strip() != "" and str(s).strip().lower() != "nan" else "" for s in mf_stage_raw])
+        else:
+            mf_stage_v = np.full(n_valid, "", dtype='U32')
+    except:
+        mf_stage_v = np.full(n_valid, "", dtype='U32')
+
+    # 读取新增地质/工程参数曲线（Excel模板所需，允许缺失）
+    formation_v = None
+    try:
+        if formation is not None:
+            formation_raw = formation[valid_mask]
+            formation_v = np.array([str(s).strip() if str(s).strip() != "" and str(s).strip().lower() != "nan" else "" for s in formation_raw])
+        else:
+            formation_v = np.full(n_valid, "", dtype='U32')
+    except:
+        formation_v = np.full(n_valid, "", dtype='U32')
+
+    gr_v = gr[valid_mask] if gr is not None else np.full(n_valid, math.nan)
+    gas_content_v = gas_content[valid_mask] if gas_content is not None else np.full(n_valid, math.nan)
+    toc_v = toc[valid_mask] if toc is not None else np.full(n_valid, math.nan)
+    porosity_v = porosity[valid_mask] if porosity is not None else np.full(n_valid, math.nan)
+    brittle_v = brittle_mineral[valid_mask] if brittle_mineral is not None else np.full(n_valid, math.nan)
+    carbonate_v = carbonate[valid_mask] if carbonate is not None else np.full(n_valid, math.nan)
+    silica_v = silica[valid_mask] if silica is not None else np.full(n_valid, math.nan)
+    clay_v = clay[valid_mask] if clay is not None else np.full(n_valid, math.nan)
+    ym_v = youngs_modulus[valid_mask] if youngs_modulus is not None else np.full(n_valid, math.nan)
+    sh_min_v = sh_min[valid_mask] if sh_min is not None else np.full(n_valid, math.nan)
+    sh_max_v = sh_max[valid_mask] if sh_max is not None else np.full(n_valid, math.nan)
+    perm_v = permeability[valid_mask] if permeability is not None else np.full(n_valid, math.nan)
+    sw_v = water_saturation[valid_mask] if water_saturation is not None else np.full(n_valid, math.nan)
+
+    # ================================================================
+    # 3. 构建避射标志
+    # ================================================================
+    avoid = np.zeros(n_valid, dtype=np.int64)
+    avoid_msg = np.full(n_valid, "", dtype='U64')
+
+    # 3.1 断层避射: 上下 fault_avoid 米
+    fault_indices = np.where(fault_v >= 1)[0]
+    fault_radius = max(1, int(fault_avoid / sample_rate))
+    for fi in fault_indices:
+        top_idx = max(0, fi - fault_radius)
+        bot_idx = min(n_valid - 1, fi + fault_radius)
+        for k in range(top_idx, bot_idx + 1):
+            avoid[k] = 1
+            if len(avoid_msg[k]) == 0:
+                avoid_msg[k] = "断层避射"
+            else:
+                avoid_msg[k] = avoid_msg[k] + "+断层"
+
+    # 3.2 狗腿度避射: DLS > dogleg_thr
+    high_dogleg = np.where(dogleg_v > dogleg_thr)[0]
+    for di in high_dogleg:
+        avoid[di] = 1
+        if len(avoid_msg[di]) == 0:
+            avoid_msg[di] = "狗腿度异常"
+        else:
+            avoid_msg[di] = avoid_msg[di] + "+狗腿度"
+
+    # 3.3 固井质量差避射: 连续"差"井段长度 < 10m 时避射
+    i = 0
+    while i < n_valid:
+        if cement_v[i] == "差":
+            start_i = i
+            while i < n_valid and cement_v[i] == "差":
+                i += 1
+            end_i = i - 1
+            bad_len = depth_v[end_i] - depth_v[start_i]
+            if bad_len < 10.0:
+                for k in range(start_i, end_i + 1):
+                    avoid[k] = 1
+                    if len(avoid_msg[k]) == 0:
+                        avoid_msg[k] = "固井质量差"
+                    else:
+                        avoid_msg[k] = avoid_msg[k] + "+固井"
+        else:
+            i += 1
+
+    # 3.4 严重漏失避射: 上下 leak_avoid 米
+    severe_leak = np.where((leak_v > leak_thr) & (~np.isnan(leak_v)))[0]
+    leak_radius = max(1, int(leak_avoid / sample_rate))
+    for li in severe_leak:
+        top_idx = max(0, li - leak_radius)
+        bot_idx = min(n_valid - 1, li + leak_radius)
+        for k in range(top_idx, bot_idx + 1):
+            avoid[k] = 1
+            if len(avoid_msg[k]) == 0:
+                avoid_msg[k] = "漏失避射"
+            else:
+                avoid_msg[k] = avoid_msg[k] + "+漏失"
+
+    # 3.5 套管接箍避射: 上下 coupling_avoid 米
+    coupling_indices = np.where(coupling_v >= 1)[0]
+    coupling_radius = max(1, int(coupling_avoid / sample_rate))
+    for ci in coupling_indices:
+        top_idx = max(0, ci - coupling_radius)
+        bot_idx = min(n_valid - 1, ci + coupling_radius)
+        for k in range(top_idx, bot_idx + 1):
+            avoid[k] = 1
+            if len(avoid_msg[k]) == 0:
+                avoid_msg[k] = "接箍避射"
+            else:
+                avoid_msg[k] = avoid_msg[k] + "+接箍"
+
+    n_avoid = np.sum(avoid)
+    print(f"避射统计: {n_avoid}/{n_valid} 点被标记为避射 ({100.0*n_avoid/max(n_valid,1):.1f}%)")
+
+    # ================================================================
+    # 3.6 提取多级裂缝段边界
+    #     mf_stage_v 中非空字符串表示该点属于某个裂缝段
+    #     连续相同标记值构成一个裂缝段
+    # ================================================================
+    mf_boundaries = []  # 存储 (top_idx, bot_idx, stage_label, stage_length) 列表
+    if mf_stage_v is not None:
+        i = 0
+        while i < n_valid:
+            if mf_stage_v[i] != "":
+                label = mf_stage_v[i]
+                top_i = i
+                # 找到连续相同标记的结束点
+                while i < n_valid and mf_stage_v[i] == label:
+                    i += 1
+                bot_i = i - 1
+                stage_length = depth_v[bot_i] - depth_v[top_i]
+                mf_boundaries.append((top_i, bot_i, label, stage_length))
+            else:
+                i += 1
+
+    n_mf_stages = len(mf_boundaries)
+    print(f"多级裂缝段统计: 检测到 {n_mf_stages} 个裂缝段")
+    for mb in mf_boundaries:
+        print(f"  裂缝段 [{mb[2]}]: {depth_v[mb[0]]:.1f} - {depth_v[mb[1]]:.1f}m (长{mb[3]:.1f}m)")
+
+    # 构建快速查找：给定idx，返回其所属裂缝段的索引（-1表示不在任何裂缝段内）
+    mf_stage_at = np.full(n_valid, -1, dtype=np.int64)
+    for si, (top_i, bot_i, label, slen) in enumerate(mf_boundaries):
+        mf_stage_at[top_i:bot_i + 1] = si
+
+    # ================================================================
+    # 4. 全局统筹分段（优先满足多级裂缝段约束）
+    #    核心思路:
+    #    - 预先全局扫描所有多级裂缝段位置
+    #    - 以裂缝段为锚点规划分段，确保每个裂缝段完整落入一个分段
+    #    - 在 [seg_len_min, seg_len_max] 范围内弹性调整段长
+    #    - 剩余空间按目标段长均匀填充
+    #    - 铁律：seg_len_min <= 分段长度 <= seg_len_max * N
+    #    - 含裂缝段长度 <= seg_len_max * N 时，裂缝段完整保留在一个分段内
+    #    - 含裂缝段长度 > seg_len_max * N 时，按正常规则拆分（裂缝可跨段）
+    # ================================================================
+
+    # 辅助函数：更新段属性
+    def _update_seg_attrs(seg, depth_v, bp_v, risk_v, avoid, n_valid,
+                          risk_high_thr, risk_mid_thr):
+        """重新计算段的属性（合并后使用）"""
+        top_idx = seg["top_idx"]
+        bot_idx = seg["bot_idx"]
+        seg_mask = np.zeros(n_valid, dtype=bool)
+        seg_mask[top_idx:bot_idx + 1] = True
+        seg_usable = seg_mask & (avoid == 0)
+
+        if np.sum(seg_usable) > 0:
+            seg["risk"] = int(np.nanmax(risk_v[seg_usable]))
+        else:
+            seg["risk"] = int(np.nanmax(risk_v[top_idx:bot_idx + 1])) if bot_idx > top_idx else 1
+
+        seg_bp_vals = bp_v[seg_mask & ~np.isnan(bp_v)]
+        if len(seg_bp_vals) > 0:
+            seg["bp_avg"] = np.nanmean(seg_bp_vals)
+            seg["bp_diff"] = np.nanmax(seg_bp_vals) - np.nanmin(seg_bp_vals)
+        else:
+            seg["bp_avg"] = math.nan
+            seg["bp_diff"] = math.nan
+
+        seg_avoid_count = np.sum(avoid[top_idx:bot_idx + 1])
+        seg_total_count = bot_idx - top_idx + 1
+        seg["avoid_ratio"] = seg_avoid_count / max(seg_total_count, 1)
+
+        if seg["avoid_ratio"] > 0.8:
+            seg["category"] = "避射段-不推荐"
+        elif seg["risk"] >= risk_high_thr:
+            seg["category"] = "风险段"
+        elif seg["risk"] >= risk_mid_thr:
+            seg["category"] = "渐进段"
+        else:
+            seg["category"] = "主体段"
+
+    def _update_seg_category(segments_local, seg_type_standard_local, risk_v_local, fault_v_local, risk_high_thr_local, risk_mid_thr_local):
+        """根据划分标准计算分段类别（主体段/渐进段/风险段）"""
+        n_seg = len(segments_local)
+        if n_seg == 0:
+            return
+
+        # 先计算每段是否有断层
+        for seg in segments_local:
+            top_idx = seg["top_idx"]
+            bot_idx = seg["bot_idx"]
+            seg["has_fault"] = bool(np.any(fault_v_local[top_idx:bot_idx + 1] >= 1))
+
+        if seg_type_standard_local == "简单原则":
+            for seg in segments_local:
+                if seg["has_fault"]:
+                    seg["category"] = "渐进段"
+                else:
+                    seg["category"] = "主体段"
+        else:  # 标准情况
+            for seg in segments_local:
+                if seg["has_fault"]:
+                    seg["category"] = "风险段"
+                else:
+                    # 根据段风险等级
+                    if seg["risk"] == 1:
+                        seg["category"] = "主体段"
+                    elif seg["risk"] == 2:
+                        seg["category"] = "渐进段"
+                    elif seg["risk"] >= 3:
+                        seg["category"] = "风险段"
+                    else:
+                        seg["category"] = "主体段"
+
+            # 风险段相邻段设为渐进段（仅限主体段，避免覆盖已有的风险段/渐进段）
+            for i in range(n_seg):
+                if segments_local[i]["category"] == "风险段":
+                    if i > 0 and segments_local[i - 1]["category"] == "主体段":
+                        segments_local[i - 1]["category"] = "渐进段"
+                    if i < n_seg - 1 and segments_local[i + 1]["category"] == "主体段":
+                        segments_local[i + 1]["category"] = "渐进段"
+
+    segments = []
+
+    # ------------------------------------------------------------------
+    # 4.1 全局规划：以多级裂缝段为锚点，计算分段边界
+    #     策略：先确定包含裂缝段的分段，再在剩余空间填充普通分段
+    #     核心硬约束：所有段长必须 >= seg_len_min（绝对不允许违反）
+    # ------------------------------------------------------------------
+    total_depth_range = depth_v[-1] - depth_v[0]
+
+    # 收集所有裂缝段的深度范围（用于锚定分段）
+    mf_anchors = []  # (top_depth, bot_depth, top_idx, bot_idx, label, length)
+    for si, (mt, mb, ml, mlen) in enumerate(mf_boundaries):
+        mf_anchors.append((depth_v[mt], depth_v[mb], mt, mb, ml, mlen))
+
+    # 按裂缝段中心深度排序
+    mf_anchors.sort(key=lambda x: (x[0] + x[1]) / 2.0)
+
+    # 为每个裂缝段规划一个分段，使裂缝段完整包含在分段内
+    # 分段策略：裂缝段居中放置，段长 = max(seg_len_base, 裂缝段长度 + 前后缓冲)
+    # 含裂缝段段长上限 = seg_len_max * N（超过则在4.8中按正常规则拆分）
+
+    # 预计算每个裂缝段对应的分段边界（深度域）
+    seg_plans = []  # (seg_top_depth, seg_bot_depth, mf_top_idx, mf_bot_idx, mf_label, mf_length)
+
+    for mf_top_d, mf_bot_d, mf_ti, mf_bi, mf_label, mf_len in mf_anchors:
+        # 目标段长：至少要能完整包含裂缝段
+        if mf_len <= seg_len_base:
+            target_seg_len = seg_len_base
+            buffer = (target_seg_len - mf_len) / 2.0
+        else:
+            target_seg_len = mf_len
+            buffer = 0.0
+
+        # 计算分段边界（以裂缝段为中心）
+        seg_top_d = mf_top_d - buffer
+        seg_bot_d = mf_bot_d + buffer
+
+        # 段长调整：确保 >= seg_len_min；超出 seg_len_max * N 时交给4.8处理
+        current_len = seg_bot_d - seg_top_d
+        if current_len < seg_len_min and mf_len < seg_len_min:
+            extra = seg_len_min - current_len
+            seg_top_d -= extra / 2.0
+            seg_bot_d += extra / 2.0
+
+        # 不超出总井段范围（注意：截断后可能段长不足，后面统一处理）
+        seg_top_d = max(seg_top_d, depth_v[0])
+        seg_bot_d = min(seg_bot_d, depth_v[-1])
+
+        seg_plans.append((seg_top_d, seg_bot_d, mf_ti, mf_bi, mf_label, mf_len))
+
+    # 按分段顶深排序
+    seg_plans.sort(key=lambda x: x[0])
+
+    # ------------------------------------------------------------------
+    # 4.2 解决分段重叠
+    #     如果两个锚定分段重叠，调整边界
+    #     调整原则：裂缝段位置不变，调整缓冲区
+    # ------------------------------------------------------------------
+    for i in range(len(seg_plans) - 1):
+        cur_top, cur_bot, cur_mti, cur_mbi, cur_ml, cur_mlen = seg_plans[i]
+        nxt_top, nxt_bot, nxt_mti, nxt_mbi, nxt_ml, nxt_mlen = seg_plans[i + 1]
+
+        if cur_bot > nxt_top:
+            # 重叠了，需要调整
+            mid_d = (depth_v[cur_mbi] + depth_v[nxt_mti]) / 2.0
+            mid_d = max(mid_d, depth_v[cur_mbi] + 1.0)
+            mid_d = min(mid_d, depth_v[nxt_mti] - 1.0)
+
+            if mid_d <= depth_v[cur_mbi]:
+                mid_d = depth_v[cur_mbi] + 0.5
+            if mid_d >= depth_v[nxt_mti]:
+                mid_d = depth_v[nxt_mti] - 0.5
+
+            seg_plans[i] = (cur_top, mid_d, cur_mti, cur_mbi, cur_ml, cur_mlen)
+            seg_plans[i + 1] = (mid_d, nxt_bot, nxt_mti, nxt_mbi, nxt_ml, nxt_mlen)
+
+    # ------------------------------------------------------------------
+    # 4.3 在裂缝段之间的间隙中填充普通分段
+    #     间隙按 seg_len_base 为指导，确保段长在 [seg_len_min, seg_len_max] 范围内
+    #     如果间隙本身 < seg_len_min，则并入相邻的锚定分段
+    # ------------------------------------------------------------------
+    all_seg_boundaries = []  # (top_depth, bot_depth, has_mf, mf_top_idx, mf_bot_idx, mf_label)
+
+    # 辅助函数：在间隙中填充普通分段，确保每段 >= seg_len_min
+    def _fill_gap_segs(gap_start_d, gap_end_d):
+        """在间隙中填充普通分段，确保段长在 [seg_len_min, seg_len_max]"""
+        gap_length = gap_end_d - gap_start_d
+        results = []
+
+        if gap_length < seg_len_min:
+            # 间隙太短，无法独立成段，返回空（调用者会将其并入相邻段）
+            return results
+
+        # 以 seg_len_base 为指导计算段数
+        n_segs = max(1, round(gap_length / seg_len_base))
+        gap_seg_len = gap_length / n_segs
+
+        # 调整段数使段长在 [seg_len_min, seg_len_max] 范围内
+        while n_segs > 1 and gap_seg_len < seg_len_min:
+            n_segs -= 1
+            gap_seg_len = gap_length / n_segs
+
+        while n_segs < 50 and gap_seg_len > seg_len_max:
+            n_segs += 1
+            gap_seg_len = gap_length / n_segs
+
+        for g in range(n_segs):
+            g_top = gap_start_d + g * gap_seg_len
+            g_bot = gap_start_d + (g + 1) * gap_seg_len
+            results.append((g_top, g_bot, False, -1, -1, ""))
+
+        return results
+
+    # 构建有序的分段边界列表
+    gap_start = depth_v[0]
+
+    for sp_top, sp_bot, mf_ti, mf_bi, mf_label, mf_len in seg_plans:
+        if sp_top > gap_start + 0.5:
+            # 间隙存在
+            gap_segs = _fill_gap_segs(gap_start, sp_top)
+            if gap_segs:
+                all_seg_boundaries.extend(gap_segs)
+            else:
+                # 间隙 < seg_len_min，无法独立成段
+                # 将间隙并入当前锚定分段（扩展其顶深到 gap_start）
+                sp_top = gap_start
+
+        all_seg_boundaries.append((sp_top, sp_bot, True, mf_ti, mf_bi, mf_label))
+        gap_start = sp_bot
+
+    # 最后一个裂缝段到井底的间隙
+    if gap_start < depth_v[-1] - 0.5:
+        gap_segs = _fill_gap_segs(gap_start, depth_v[-1])
+        if gap_segs:
+            all_seg_boundaries.extend(gap_segs)
+        else:
+            # 间隙 < seg_len_min，并入最后一个锚定分段
+            if all_seg_boundaries and all_seg_boundaries[-1][2]:
+                # 最后一个是锚定段，扩展其底深
+                last = all_seg_boundaries[-1]
+                all_seg_boundaries[-1] = (last[0], depth_v[-1], last[2], last[3], last[4], last[5])
+            elif all_seg_boundaries:
+                # 最后一个不是锚定段，扩展其底深
+                last = all_seg_boundaries[-1]
+                all_seg_boundaries[-1] = (last[0], depth_v[-1], last[2], last[3], last[4], last[5])
+
+    # ------------------------------------------------------------------
+    # 4.4 将深度域分段边界转换为索引域，构建 segments 列表
+    # ------------------------------------------------------------------
+    seg_id = 1
+
+    for sb_top, sb_bot, has_mf, mf_ti, mf_bi, mf_label in all_seg_boundaries:
+        # 查找索引
+        start_idx = np.searchsorted(depth_v, sb_top, side="left")
+        start_idx = max(0, min(start_idx, n_valid - 1))
+        if start_idx > 0 and abs(depth_v[start_idx - 1] - sb_top) < abs(depth_v[start_idx] - sb_top):
+            start_idx = start_idx - 1
+
+        end_idx = np.searchsorted(depth_v, sb_bot, side="right") - 1
+        end_idx = max(start_idx, min(end_idx, n_valid - 1))
+        if end_idx < n_valid - 1 and abs(depth_v[end_idx + 1] - sb_bot) < abs(depth_v[end_idx] - sb_bot):
+            end_idx = end_idx + 1
+        end_idx = min(end_idx, n_valid - 1)
+
+        # 如果包含裂缝段，确保完整包含裂缝段的索引范围
+        if has_mf and mf_ti >= 0 and mf_bi >= 0:
+            start_idx = min(start_idx, mf_ti)
+            end_idx = max(end_idx, mf_bi)
+
+        final_seg_length = depth_v[end_idx] - depth_v[start_idx]
+
+        # 计算段属性
+        seg_mask = np.zeros(n_valid, dtype=bool)
+        seg_mask[start_idx:end_idx + 1] = True
+        seg_usable = seg_mask & (avoid == 0)
+
+        if np.sum(seg_usable) > 0:
+            seg_risk_max = int(np.nanmax(risk_v[seg_usable]))
+        else:
+            seg_risk_max = int(np.nanmax(risk_v[start_idx:end_idx + 1])) if end_idx > start_idx else 1
+
+        seg_bp_vals = bp_v[seg_mask & ~np.isnan(bp_v)]
+        if len(seg_bp_vals) > 0:
+            seg_bp_mean = np.nanmean(seg_bp_vals)
+            seg_bp_range = np.nanmax(seg_bp_vals) - np.nanmin(seg_bp_vals)
+        else:
+            seg_bp_mean = math.nan
+            seg_bp_range = math.nan
+
+        seg_avoid_count = np.sum(avoid[start_idx:end_idx + 1])
+        seg_total_count = end_idx - start_idx + 1
+        avoid_ratio = seg_avoid_count / max(seg_total_count, 1)
+
+        if avoid_ratio > 0.8:
+            strategy = "避射段-不推荐"
+        elif seg_risk_max >= risk_high_thr:
+            strategy = "微型压裂"
+        elif seg_risk_max >= risk_mid_thr:
+            strategy = "适当改造"
+        else:
+            strategy = "正常压裂"
+
+        mf_label_out = ""
+        if has_mf and mf_label:
+            mf_label_out = mf_label
+
+        segments.append({
+            "seg_id": seg_id,
+            "top_idx": start_idx,
+            "bot_idx": end_idx,
+            "top": depth_v[start_idx],
+            "bot": depth_v[end_idx],
+            "length": final_seg_length,
+            "risk": seg_risk_max,
+            "bp_avg": seg_bp_mean,
+            "bp_diff": seg_bp_range,
+            "category": strategy,
+            "avoid_ratio": avoid_ratio,
+            "clusters": [],
+            "mf_label": mf_label_out
+        })
+        seg_id += 1
+
+    # ------------------------------------------------------------------
+    # 4.5 破裂压力差约束：检查并拆分超限段
+    #     如果段内破裂压力差 > bp_diff_max，尝试收缩段长
+    #     但不能拆分包含裂缝段的分段
+    #     拆分后的段必须 >= seg_len_min，否则不拆分
+    # ------------------------------------------------------------------
+    refined_segments = []
+    for seg in segments:
+        top_idx = seg["top_idx"]
+        bot_idx = seg["bot_idx"]
+
+        # 包含裂缝段的分段不拆分
+        if seg["mf_label"]:
+            refined_segments.append(seg)
+            continue
+
+        # 检查破裂压力差
+        seg_mask = np.zeros(n_valid, dtype=bool)
+        seg_mask[top_idx:bot_idx + 1] = True
+        seg_bp_ok = seg_mask & (~np.isnan(bp_v))
+        seg_pressures = bp_v[seg_bp_ok]
+
+        if len(seg_pressures) < 3 or (np.max(seg_pressures) - np.min(seg_pressures)) <= bp_diff_max:
+            refined_segments.append(seg)
+            continue
+
+        # 破裂压力差超限，尝试收缩段长
+        # 找到满足破裂压力差约束的最短段
+        best_end = bot_idx
+        found = False
+        for trial_end in range(bot_idx, top_idx, -1):
+            trial_len = depth_v[trial_end] - depth_v[top_idx]
+            if trial_len < seg_len_min:
+                break
+            trial_mask = np.zeros(n_valid, dtype=bool)
+            trial_mask[top_idx:trial_end + 1] = True
+            trial_bp_ok = trial_mask & (~np.isnan(bp_v))
+            trial_bp = bp_v[trial_bp_ok]
+            if len(trial_bp) >= 3:
+                if np.max(trial_bp) - np.min(trial_bp) <= bp_diff_max:
+                    best_end = trial_end
+                    found = True
+                    break
+
+        if not found:
+            # 无法收缩到满足破裂压力差，保持原段不拆分
+            refined_segments.append(seg)
+            continue
+
+        # 检查剩余部分是否 >= seg_len_min
+        remaining_start = best_end + 1
+        remaining_len = depth_v[bot_idx] - depth_v[remaining_start]
+
+        if remaining_len < seg_len_min:
+            # 剩余部分太短，不能拆分，保持原段
+            refined_segments.append(seg)
+            continue
+
+        # 执行拆分
+        current_seg = seg.copy()
+        current_seg["bot_idx"] = best_end
+        current_seg["bot"] = depth_v[best_end]
+        current_seg["length"] = depth_v[best_end] - depth_v[top_idx]
+        _update_seg_attrs(current_seg, depth_v, bp_v, risk_v, avoid, n_valid,
+                          risk_high_thr, risk_mid_thr)
+        refined_segments.append(current_seg)
+
+        # 剩余部分作为新段
+        rem_seg = {
+            "seg_id": -1,
+            "top_idx": remaining_start,
+            "bot_idx": bot_idx,
+            "top": depth_v[remaining_start],
+            "bot": depth_v[bot_idx],
+            "length": remaining_len,
+            "risk": 1,
+            "bp_avg": math.nan,
+            "bp_diff": math.nan,
+            "category": "主体段",
+            "avoid_ratio": 0.0,
+            "clusters": [],
+            "mf_label": ""
+        }
+        _update_seg_attrs(rem_seg, depth_v, bp_v, risk_v, avoid, n_valid,
+                          risk_high_thr, risk_mid_thr)
+        refined_segments.append(rem_seg)
+
+    segments = refined_segments
+
+    # ------------------------------------------------------------------
+    # 4.6 全局严格校验：确保所有段长 >= seg_len_min
+    #     将不足 seg_len_min 的段合并到相邻段（优先合并到较短的一侧）
+    # ------------------------------------------------------------------
+    merged_any = True
+    max_merge_rounds = 10
+    merge_round = 0
+
+    while merged_any and merge_round < max_merge_rounds:
+        merged_any = False
+        merge_round += 1
+
+        i = 0
+        while i < len(segments):
+            seg = segments[i]
+            if seg["length"] < seg_len_min:
+                # 需要合并
+                can_merge_prev = i > 0
+                can_merge_next = i < len(segments) - 1
+
+                # 检查裂缝段约束：合并后是否导致裂缝段不完整
+                def _check_mf_merge(merged_top_idx, merged_bot_idx):
+                    """检查合并后是否违反裂缝段完整性约束"""
+                    for msi in range(n_mf_stages):
+                        mt, mb, ml, mlen = mf_boundaries[msi]
+                        if merged_top_idx <= mb and merged_bot_idx >= mt:
+                            if merged_top_idx < mt or merged_bot_idx > mb:
+                                # 裂缝段跨越合并边界但不完整包含
+                                # 检查裂缝段是否完全在某个原段内
+                                in_left = (segments[i-1]["top_idx"] <= mt and segments[i-1]["bot_idx"] >= mb) if can_merge_prev else False
+                                in_right = (segments[i+1]["top_idx"] <= mt and segments[i+1]["bot_idx"] >= mb) if can_merge_next else False
+                                in_cur = (seg["top_idx"] <= mt and seg["bot_idx"] >= mb)
+                                if not (in_left or in_right or in_cur):
+                                    return False
+                    return True
+
+                # 优先合并到较短的一侧
+                prev_len = segments[i-1]["length"] if can_merge_prev else float('inf')
+                next_len = segments[i+1]["length"] if can_merge_next else float('inf')
+
+                if can_merge_prev and (prev_len <= next_len or not can_merge_next):
+                    # 向前合并
+                    prev = segments[i-1]
+                    merged_top = prev["top_idx"]
+                    merged_bot = seg["bot_idx"]
+                    if _check_mf_merge(merged_top, merged_bot):
+                        prev["bot_idx"] = merged_bot
+                        prev["bot"] = depth_v[merged_bot]
+                        prev["length"] = depth_v[merged_bot] - depth_v[merged_top]
+                        if seg["mf_label"] and not prev["mf_label"]:
+                            prev["mf_label"] = seg["mf_label"]
+                        _update_seg_attrs(prev, depth_v, bp_v, risk_v, avoid, n_valid,
+                                          risk_high_thr, risk_mid_thr)
+                        segments.pop(i)
+                        merged_any = True
+                        continue
+                    elif can_merge_next:
+                        # 向前合并不行，尝试向后
+                        nxt = segments[i+1]
+                        merged_top2 = seg["top_idx"]
+                        merged_bot2 = nxt["bot_idx"]
+                        if _check_mf_merge(merged_top2, merged_bot2):
+                            seg["bot_idx"] = merged_bot2
+                            seg["bot"] = depth_v[merged_bot2]
+                            seg["length"] = depth_v[merged_bot2] - depth_v[merged_top2]
+                            if nxt["mf_label"] and not seg["mf_label"]:
+                                seg["mf_label"] = nxt["mf_label"]
+                            _update_seg_attrs(seg, depth_v, bp_v, risk_v, avoid, n_valid,
+                                              risk_high_thr, risk_mid_thr)
+                            segments.pop(i+1)
+                            merged_any = True
+                            continue
+                elif can_merge_next:
+                    # 向后合并
+                    nxt = segments[i+1]
+                    merged_top2 = seg["top_idx"]
+                    merged_bot2 = nxt["bot_idx"]
+                    if _check_mf_merge(merged_top2, merged_bot2):
+                        seg["bot_idx"] = merged_bot2
+                        seg["bot"] = depth_v[merged_bot2]
+                        seg["length"] = depth_v[merged_bot2] - depth_v[merged_top2]
+                        if nxt["mf_label"] and not seg["mf_label"]:
+                            seg["mf_label"] = nxt["mf_label"]
+                        _update_seg_attrs(seg, depth_v, bp_v, risk_v, avoid, n_valid,
+                                          risk_high_thr, risk_mid_thr)
+                        segments.pop(i+1)
+                        merged_any = True
+                        continue
+                    elif can_merge_prev:
+                        # 向后合并不行，尝试向前
+                        prev = segments[i-1]
+                        merged_top = prev["top_idx"]
+                        merged_bot = seg["bot_idx"]
+                        if _check_mf_merge(merged_top, merged_bot):
+                            prev["bot_idx"] = merged_bot
+                            prev["bot"] = depth_v[merged_bot]
+                            prev["length"] = depth_v[merged_bot] - depth_v[merged_top]
+                            if seg["mf_label"] and not prev["mf_label"]:
+                                prev["mf_label"] = seg["mf_label"]
+                            _update_seg_attrs(prev, depth_v, bp_v, risk_v, avoid, n_valid,
+                                              risk_high_thr, risk_mid_thr)
+                            segments.pop(i)
+                            merged_any = True
+                            continue
+
+                # 两侧都无法合并（裂缝段约束），强制向前合并（放宽约束）
+                if can_merge_prev:
+                    prev = segments[i-1]
+                    prev["bot_idx"] = seg["bot_idx"]
+                    prev["bot"] = depth_v[seg["bot_idx"]]
+                    prev["length"] = depth_v[seg["bot_idx"]] - depth_v[prev["top_idx"]]
+                    if seg["mf_label"] and not prev["mf_label"]:
+                        prev["mf_label"] = seg["mf_label"]
+                    _update_seg_attrs(prev, depth_v, bp_v, risk_v, avoid, n_valid,
+                                      risk_high_thr, risk_mid_thr)
+                    segments.pop(i)
+                    merged_any = True
+                    continue
+            i += 1
+
+    # ------------------------------------------------------------------
+    # 4.7 末段处理：若最后一段 < seg_len_min，与上一段合并
+    # ------------------------------------------------------------------
+    if len(segments) >= 2:
+        last_seg = segments[-1]
+        if last_seg["length"] < seg_len_min:
+            prev = segments[-2]
+            merged_top = prev["top_idx"]
+            merged_bot = last_seg["bot_idx"]
+            prev["bot_idx"] = merged_bot
+            prev["bot"] = depth_v[merged_bot]
+            prev["length"] = depth_v[merged_bot] - depth_v[merged_top]
+            if last_seg["mf_label"] and not prev["mf_label"]:
+                prev["mf_label"] = last_seg["mf_label"]
+            _update_seg_attrs(prev, depth_v, bp_v, risk_v, avoid, n_valid,
+                              risk_high_thr, risk_mid_thr)
+            segments.pop()
+            print(f"末段过短({last_seg['length']:.1f}m < {seg_len_min:.1f}m)，合并到上一段")
+
+    # 首段检查
+    if len(segments) >= 2:
+        first_seg = segments[0]
+        if first_seg["length"] < seg_len_min:
+            nxt = segments[1]
+            merged_top = first_seg["top_idx"]
+            merged_bot = nxt["bot_idx"]
+            first_seg["bot_idx"] = merged_bot
+            first_seg["bot"] = depth_v[merged_bot]
+            first_seg["length"] = depth_v[merged_bot] - depth_v[merged_top]
+            if nxt["mf_label"] and not first_seg["mf_label"]:
+                first_seg["mf_label"] = nxt["mf_label"]
+            _update_seg_attrs(first_seg, depth_v, bp_v, risk_v, avoid, n_valid,
+                              risk_high_thr, risk_mid_thr)
+            segments.pop(1)
+            print(f"首段过短({first_seg['length']:.1f}m < {seg_len_min:.1f}m)，与下一段合并")
+
+    # ------------------------------------------------------------------
+    # 4.8 超长段拆分
+    #     铁律：seg_len_min <= 分段长度 <= seg_len_max * N
+    #     目标长度：seg_len_base
+    #     含裂缝段 <= seg_len_max * N：保持一段（裂缝段完整）
+    #     含裂缝段 > seg_len_max * N：按正常规则拆分（裂缝可跨段）
+    #     非裂缝段 > seg_len_max * N：按正常规则拆分
+    # ------------------------------------------------------------------
+    effective_max = seg_len_max * seg_len_max_n
+    split_segments = []
+    for seg in segments:
+        cur_seg_len = seg["length"]
+        # 段长 <= seg_len_max * N，无需拆分
+        if cur_seg_len <= effective_max:
+            split_segments.append(seg)
+            continue
+
+        top_idx = seg["top_idx"]
+        bot_idx = seg["bot_idx"]
+
+        # 段长超过上限，按目标长度 seg_len_base 拆分
+        # 含裂缝段和非裂缝段统一处理
+        n_sub = max(2, round(cur_seg_len / seg_len_base))
+        sub_len = cur_seg_len / n_sub
+
+        # 确保每段在 [seg_len_min, seg_len_max * N] 范围内
+        while n_sub > 2 and sub_len < seg_len_min:
+            n_sub -= 1
+            sub_len = cur_seg_len / n_sub
+        while sub_len > effective_max:
+            n_sub += 1
+            sub_len = cur_seg_len / n_sub
+
+        # 如果无法满足最小段长约束，保持原段
+        if n_sub <= 1 or sub_len < seg_len_min:
+            print(f"  WARNING: 段长{cur_seg_len:.1f}m无法拆分为 >= seg_len_min({seg_len_min:.1f}m)的子段，保持原段")
+            split_segments.append(seg)
+            continue
+
+        # 计算每个子段的深度边界
+        sub_depth_boundaries = []
+        for s in range(n_sub):
+            s_top_d = seg["top"] + s * sub_len
+            s_bot_d = seg["top"] + (s + 1) * sub_len
+            sub_depth_boundaries.append((s_top_d, s_bot_d))
+
+        # 将深度边界转换为索引边界
+        sub_boundaries = []
+        for s, (s_top_d, s_bot_d) in enumerate(sub_depth_boundaries):
+            s_top_idx = np.searchsorted(depth_v, s_top_d, side="left")
+            s_top_idx = max(0, min(s_top_idx, n_valid - 1))
+            if s_top_idx > 0 and abs(depth_v[s_top_idx - 1] - s_top_d) < abs(depth_v[s_top_idx] - s_top_d):
+                s_top_idx = s_top_idx - 1
+
+            s_bot_idx = np.searchsorted(depth_v, s_bot_d, side="right") - 1
+            s_bot_idx = max(s_top_idx, min(s_bot_idx, n_valid - 1))
+            if s_bot_idx < n_valid - 1 and abs(depth_v[s_bot_idx + 1] - s_bot_d) < abs(depth_v[s_bot_idx] - s_bot_d):
+                s_bot_idx = s_bot_idx + 1
+            s_bot_idx = min(s_bot_idx, bot_idx)
+
+            sub_boundaries.append((s_top_idx, s_bot_idx))
+
+        # 确保首尾索引与原段一致
+        sub_boundaries[0] = (top_idx, sub_boundaries[0][1])
+        sub_boundaries[-1] = (sub_boundaries[-1][0], bot_idx)
+
+        mf_tag = f" [含裂缝段:{seg['mf_label']}]" if seg["mf_label"] else ""
+        print(f"  段长{cur_seg_len:.1f}m > {effective_max:.1f}m{mf_tag}，拆分为{len(sub_boundaries)}段")
+        for s, (s_top_i, s_bot_i) in enumerate(sub_boundaries):
+            # 判断此子段包含哪些裂缝段
+            sub_mf_labels = []
+            for msi in range(n_mf_stages):
+                mt, mb, ml, mlen = mf_boundaries[msi]
+                if s_top_i <= mt and s_bot_i >= mb:
+                    sub_mf_labels.append(ml)
+            sub_mf = ",".join(sub_mf_labels) if sub_mf_labels else ""
+
+            sub_seg = {
+                "seg_id": -1,
+                "top_idx": s_top_i,
+                "bot_idx": s_bot_i,
+                "top": depth_v[s_top_i],
+                "bot": depth_v[s_bot_i],
+                "length": depth_v[s_bot_i] - depth_v[s_top_i],
+                "risk": 1,
+                "bp_avg": math.nan,
+                "bp_diff": math.nan,
+                "category": "主体段",
+                "avoid_ratio": 0.0,
+                "clusters": [],
+                "mf_label": sub_mf
+            }
+            _update_seg_attrs(sub_seg, depth_v, bp_v, risk_v, avoid, n_valid,
+                              risk_high_thr, risk_mid_thr)
+            split_segments.append(sub_seg)
+
+    segments = split_segments
+
+    # 重新编号（从下到上：深度越深序号越小）
+    for i, seg in enumerate(segments):
+        seg["seg_id"] = len(segments) - i
+
+    # 计算分段类别（主体段/渐进段/风险段）
+    _update_seg_category(segments, seg_type_standard, risk_v, fault_v, risk_high_thr, risk_mid_thr)
+
+    # 最终断言：确认段长约束（铁律）
+    for seg in segments:
+        if seg["length"] < seg_len_min - 0.1:
+            print(f"WARNING: 段{seg['seg_id']}段长 {seg['length']:.1f}m < seg_len_min {seg_len_min:.1f}m!")
+        if seg["length"] > effective_max + 0.1:
+            print(f"WARNING: 段{seg['seg_id']}段长 {seg['length']:.1f}m > seg_len_max*N {effective_max:.1f}m!")
+
+    print(f"4.全局统筹分段完成: {len(segments)}段")
+    for seg in segments:
+        mf_tag = f" [含裂缝段:{seg['mf_label']}]" if seg["mf_label"] else ""
+        cat_tag = f" [{seg['category']}]" if "category" in seg else ""
+        print(f"  段{seg['seg_id']}: {seg['top']:.1f}-{seg['bot']:.1f}m, 长{seg['length']:.1f}m{mf_tag}{cat_tag}")
+
+    # ================================================================
+    # 5. 射孔簇位置优化（动态簇间距8-12m + 应力匹配）
+    #    原则:
+    #    - 均匀布设: 段内各簇沿井段均匀布设，避开套管接箍
+    #    - 簇间距8-12m: 根据段内条件动态确定
+    #    - 边界约束: 首簇距段顶≥cluster_boundary_dist, 末簇距段底≥cluster_boundary_dist
+    #    - 裂缝发育段适配: 增大簇间距、减少簇数
+    #    - 断层/裂缝带适配: 增大簇间距、减少簇数
+    #    - 应力匹配: 段内各簇破裂压力差值≤6MPa, 优先选破裂压力低值点
+    #    - 井漏管控: 漏失严重位置专项设计
+    #    - 禁忌避射: 避开应力差异大层界面、套管接箍、狗腿度>3°、固井质量差段
+    # ================================================================
+    for seg in segments:
+        top_idx = seg["top_idx"]
+        bot_idx = seg["bot_idx"]
+
+        seg_mask = np.zeros(n_valid, dtype=bool)
+        seg_mask[top_idx:bot_idx + 1] = True
+        seg_usable = seg_mask & (avoid == 0)
+        usable_indices = np.where(seg_usable)[0]
+
+        if len(usable_indices) < 1:
+            continue
+
+        usable_depths = depth_v[usable_indices]
+        seg_top_d = seg["top"]
+        seg_bot_d = seg["bot"]
+
+        # 6.1 确定有效布簇范围（边界约束）
+        cluster_min_d = seg_top_d + cluster_boundary_dist
+        cluster_max_d = seg_bot_d - cluster_boundary_dist
+
+        boundary_mask = (usable_depths >= cluster_min_d) & (usable_depths <= cluster_max_d)
+        boundary_indices = usable_indices[boundary_mask]
+        boundary_depths = usable_depths[boundary_mask]
+
+        if len(boundary_depths) < 1:
+            # 段太短，放宽边界约束
+            cluster_min_d = seg_top_d + cluster_boundary_dist * 0.5
+            cluster_max_d = seg_bot_d - cluster_boundary_dist * 0.5
+            boundary_mask = (usable_depths >= cluster_min_d) & (usable_depths <= cluster_max_d)
+            boundary_indices = usable_indices[boundary_mask]
+            boundary_depths = usable_depths[boundary_mask]
+
+        if len(boundary_depths) < 1:
+            continue
+
+        cluster_range_length = boundary_depths[-1] - boundary_depths[0]
+
+        # 6.2 固定簇数 = clusters_per_seg（默认6簇/段）
+        #    簇间距必须严格 >= cluster_spacing_min
+        n_clusters = int(clusters_per_seg)
+
+        # 如果有效布簇范围极短放不下 n_clusters 簇，按能放下的最大簇数
+        if cluster_range_length < cluster_spacing_min:
+            n_clusters = 1
+        else:
+            max_possible = max(1, int(cluster_range_length / cluster_spacing_min) + 1)
+            if n_clusters > max_possible:
+                n_clusters = max_possible
+
+        # 计算均匀间距
+        if n_clusters <= 1:
+            actual_spacing = 0.0
+        else:
+            actual_spacing = cluster_range_length / (n_clusters - 1)
+
+        # 6.3 均匀布簇 + 应力匹配（严格间距约束：间距 >= cluster_spacing_min）
+        clusters = []
+        if n_clusters > 0 and len(boundary_depths) > 0:
+            if n_clusters == 1:
+                cluster_targets = [boundary_depths[len(boundary_depths) // 2]]
+            else:
+                cluster_targets = [boundary_depths[0] + c * actual_spacing
+                                   for c in range(n_clusters)]
+
+            for c, target_d in enumerate(cluster_targets):
+                # 找到最近的可用点
+                nearest = np.argmin(np.abs(boundary_depths - target_d))
+                nearest_idx = boundary_indices[nearest]
+
+                # 应力匹配: 在目标位置附近搜索破裂压力低值点
+                # 搜索半径限制：不超过 (actual_spacing - cluster_spacing_min) / 2
+                #   确保搜索不会导致簇间距 < cluster_spacing_min
+                if n_clusters > 1 and actual_spacing > cluster_spacing_min:
+                    search_half = max(1, int((actual_spacing - cluster_spacing_min) / sample_rate / 2))
+                else:
+                    search_half = max(1, int(cluster_spacing_min / sample_rate / 4))
+                lo = max(0, nearest - search_half)
+                hi = min(len(boundary_indices) - 1, nearest + search_half)
+                search_indices = boundary_indices[lo:hi + 1]
+
+                best_idx = nearest_idx
+                if len(search_indices) > 0:
+                    search_bp = bp_v[search_indices]
+                    valid_bp_mask = ~np.isnan(search_bp)
+                    if np.sum(valid_bp_mask) > 0:
+                        valid_search = search_indices[valid_bp_mask]
+                        valid_bp_vals = search_bp[valid_bp_mask]
+
+                        # 按破裂压力从低到高排序
+                        sorted_order = np.argsort(valid_bp_vals)
+                        best_idx = valid_search[sorted_order[0]]
+
+                        # 如果已有前一个簇，检查应力差 + 间距约束
+                        if len(clusters) > 0:
+                            prev_depth = depth_v[clusters[-1]["idx"]]
+                            prev_bp = bp_v[clusters[-1]["idx"]]
+                            if not np.isnan(prev_bp):
+                                found_valid = False
+                                for si in sorted_order:
+                                    candidate_idx = valid_search[si]
+                                    candidate_d = depth_v[candidate_idx]
+                                    spacing_to_prev = abs(candidate_d - prev_depth)
+                                    # 严格间距检查：间距必须 >= cluster_spacing_min
+                                    if spacing_to_prev < cluster_spacing_min:
+                                        continue
+                                    candidate_bp = valid_bp_vals[si]
+                                    if abs(candidate_bp - prev_bp) <= bp_diff_max:
+                                        best_idx = candidate_idx
+                                        found_valid = True
+                                        break
+                                # 如果找到满足应力差的候选，使用它
+                                # 否则找间距合规的最低应力点
+                                if not found_valid:
+                                    for si in sorted_order:
+                                        candidate_idx = valid_search[si]
+                                        candidate_d = depth_v[candidate_idx]
+                                        spacing_to_prev = abs(candidate_d - prev_depth)
+                                        if spacing_to_prev >= cluster_spacing_min:
+                                            best_idx = candidate_idx
+                                            found_valid = True
+                                            break
+                                # 如果所有候选间距都不合规，回退到均匀布簇点
+                                if not found_valid:
+                                    best_idx = nearest_idx
+
+                # 最终间距验证：严格确保间距 >= cluster_spacing_min
+                if len(clusters) > 0:
+                    prev_depth = depth_v[clusters[-1]["idx"]]
+                    best_depth = depth_v[best_idx]
+                    spacing = abs(best_depth - prev_depth)
+                    if spacing < cluster_spacing_min:
+                        best_idx = nearest_idx  # 回退到均匀布簇点
+                        # 再次验证回退点
+                        fallback_depth = depth_v[nearest_idx]
+                        if abs(fallback_depth - prev_depth) < cluster_spacing_min:
+                            # 均匀点也不合规，向前搜索第一个合规点
+                            for bi in range(nearest, len(boundary_indices)):
+                                test_d = depth_v[boundary_indices[bi]]
+                                if abs(test_d - prev_depth) >= cluster_spacing_min:
+                                    best_idx = boundary_indices[bi]
+                                    break
+
+                clusters.append({
+                    "cluster_id": c + 1,
+                    "depth": depth_v[best_idx],
+                    "top": depth_v[best_idx] - cluster_length / 2.0,
+                    "bot": depth_v[best_idx] + cluster_length / 2.0,
+                    "idx": best_idx
+                })
+
+        seg["clusters"] = clusters
+
+    print(f"5.簇设计完成: 总计{sum(len(s['clusters']) for s in segments)}簇")
+    for seg in segments:
+        cl_depths = [f"{cl['depth']:.1f}" for cl in seg['clusters']]
+        print(f"  段{seg['seg_id']}: {len(seg['clusters'])}簇, 深度=[{', '.join(cl_depths)}]")
+
+    # ================================================================
+    # 7. 将结果映射到原始深度点（全井段连续覆盖，无0号段）
+    # ================================================================
+    # 7.1 避射标志
+    for i in range(n_valid):
+        orig_idx = valid_indices[i]
+        avoid_flag[orig_idx] = avoid[i]
+        avoid_reason[orig_idx] = avoid_msg[i]
+
+    # 7.2 段信息 — 确保全井段连续覆盖
+    # 先用第一段填充最顶部未覆盖区域（如果有间隙）
+    if len(segments) > 0:
+        first_top_orig = valid_indices[segments[0]["top_idx"]]
+        # 井段顶部到第一段之间的点归入第一段
+        for j in range(0, first_top_orig):
+            if j < n:
+                seg_no[j] = segments[0]["seg_id"]
+                seg_top[j] = segments[0]["top"]
+                seg_bot[j] = segments[0]["bot"]
+                seg_len[j] = segments[0]["length"]
+                seg_risk[j] = segments[0]["risk"]
+                seg_bp_avg[j] = segments[0]["bp_avg"]
+                seg_bp_diff[j] = segments[0]["bp_diff"]
+                seg_category[j] = segments[0].get("category", "主体段")
+                cluster_count[j] = len(segments[0]["clusters"])
+
+    # 填充各段覆盖区域
+    for seg in segments:
+        top_orig = valid_indices[seg["top_idx"]]
+        bot_orig = valid_indices[min(seg["bot_idx"], len(valid_indices) - 1)]
+
+        for j in range(top_orig, bot_orig + 1):
+            if j < n:
+                seg_no[j] = seg["seg_id"]
+                seg_top[j] = seg["top"]
+                seg_bot[j] = seg["bot"]
+                seg_len[j] = seg["length"]
+                seg_risk[j] = seg["risk"]
+                seg_bp_avg[j] = seg["bp_avg"]
+                seg_bp_diff[j] = seg["bp_diff"]
+                seg_category[j] = seg.get("category", "主体段")
+                cluster_count[j] = len(seg["clusters"])
+
+    # 填充段间间隙（连续分段不应有间隙，但以防万一）
+    if len(segments) >= 2:
+        for si in range(len(segments) - 1):
+            cur_bot_orig = valid_indices[min(segments[si]["bot_idx"], len(valid_indices) - 1)]
+            nxt_top_orig = valid_indices[segments[si + 1]["top_idx"]]
+            for j in range(cur_bot_orig + 1, nxt_top_orig):
+                if j < n:
+                    seg_no[j] = segments[si + 1]["seg_id"]
+                    seg_top[j] = segments[si + 1]["top"]
+                    seg_bot[j] = segments[si + 1]["bot"]
+                    seg_len[j] = segments[si + 1]["length"]
+                    seg_risk[j] = segments[si + 1]["risk"]
+                    seg_bp_avg[j] = segments[si + 1]["bp_avg"]
+                    seg_bp_diff[j] = segments[si + 1]["bp_diff"]
+                    seg_category[j] = segments[si + 1].get("category", "主体段")
+                    cluster_count[j] = len(segments[si + 1]["clusters"])
+
+    # 最后一段之后的点归入最后一段
+    if len(segments) > 0:
+        last_bot_orig = valid_indices[min(segments[-1]["bot_idx"], len(valid_indices) - 1)]
+        for j in range(last_bot_orig + 1, n):
+            seg_no[j] = segments[-1]["seg_id"]
+            seg_top[j] = segments[-1]["top"]
+            seg_bot[j] = segments[-1]["bot"]
+            seg_len[j] = segments[-1]["length"]
+            seg_risk[j] = segments[-1]["risk"]
+            seg_bp_avg[j] = segments[-1]["bp_avg"]
+            seg_bp_diff[j] = segments[-1]["bp_diff"]
+            seg_category[j] = segments[-1].get("category", "主体段")
+            cluster_count[j] = len(segments[-1]["clusters"])
+
+    # 7.3 射孔簇信息
+    for seg in segments:
+        for cl in seg["clusters"]:
+            cl_top_d = cl["top"]
+            cl_bot_d = cl["bot"]
+
+            # 找到簇范围内的深度点
+            cl_mask = (depth >= cl_top_d) & (depth <= cl_bot_d)
+            cl_indices = np.where(cl_mask)[0]
+
+            for j in cl_indices:
+                if j < n:
+                    cluster_no[j] = cl["cluster_id"]
+                    cluster_top[j] = cl_top_d
+                    cluster_bot[j] = cl_bot_d
+                    perf_flag[j] = 1
+
+    # ================================================================
+    # 8. 输出到Geolog数据库
+    # ================================================================
+    geolog.puttable()
+
+    # ================================================================
+    # 9. 输出统计信息
+    # ================================================================
+    n_segs = len(segments)
+    total_clusters = sum(len(s["clusters"]) for s in segments)
+
+    print(f"试油分段与射孔设计完成: 共 {n_segs} 段, {total_clusters} 簇")
+    for seg in segments:
+        n_cl = len(seg["clusters"])
+        mf_tag = f" [含裂缝段:{seg['mf_label']}]" if seg.get("mf_label", "") else ""
+        print(f"  段{seg['seg_id']}: {seg['top']:.1f}-{seg['bot']:.1f}m, "
+              f"段长{seg['length']:.1f}m, 风险{seg['risk']}, "
+              f"{n_cl}簇, 类别={seg.get('category', '主体段')}{mf_tag}")
+
+    # ================================================================
+    # 10. 导出成果Excel（按模板格式：25列、按簇展开行、合并单元格）
+    # ================================================================
+    excel_output = ""
+    try:
+        excel_output = str(excel_path).strip()
+    except:
+        excel_output = ""
+
+    if not excel_output:
+        excel_output = "./perforation_result.xlsx"
+
+    # 辅助函数：安全取值，NaN返回None
+    def safe_val(v, decimals=2):
+        if v is None:
+            return None
+        try:
+            if math.isnan(float(v)) or math.isinf(float(v)):
+                return None
+            return round(float(v), decimals)
+        except:
+            return v
+
+    # 辅助函数：取簇位置的曲线平均值
+    def curve_at_cluster(idx, curve_data, sample_rate_local, half_window=3):
+        """取簇位置附近曲线值的平均（窗口±half_window个采样点）"""
+        if curve_data is None or idx >= len(curve_data):
+            return None
+        lo = max(0, idx - half_window)
+        hi = min(len(curve_data) - 1, idx + half_window)
+        vals = curve_data[lo:hi + 1]
+        valid = vals[~np.isnan(vals)] if vals.dtype.kind == 'f' else vals
+        if len(valid) == 0:
+            return None
+        return float(np.nanmean(valid)) if vals.dtype.kind == 'f' else float(np.mean(valid.astype(float)))
+
+    # 辅助函数：取段内曲线平均值
+    def curve_avg_in_seg(top_idx, bot_idx, curve_data):
+        """取段内曲线数据的平均值"""
+        if curve_data is None or top_idx >= len(curve_data):
+            return None
+        vals = curve_data[top_idx:bot_idx + 1]
+        valid = vals[~np.isnan(vals)]
+        if len(valid) == 0:
+            return None
+        return float(np.nanmean(valid))
+
+    # 辅助函数：取段内曲线优势字符串值（出现最多的非空值）
+    def curve_mode_in_seg(top_idx, bot_idx, curve_data_str):
+        """取段内字符串曲线的出现最多的非空值"""
+        if curve_data_str is None or top_idx >= len(curve_data_str):
+            return ""
+        vals = curve_data_str[top_idx:bot_idx + 1]
+        non_empty = [v for v in vals if v.strip() != ""]
+        if len(non_empty) == 0:
+            return ""
+        from collections import Counter
+        return Counter(non_empty).most_common(1)[0][0]
+
+    # 10.1 按模板格式构建Excel
+    excel_exported = False
+    if openpyxl_available:
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+            from openpyxl.utils import get_column_letter
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Sheet1"
+
+            # --- 双行表头 ---
+            # 第1行表头
+            headers_r1 = [
+                "段数", "分段底界（m）", "分段顶界（m）", "段长", "层位", "簇数",
+                "射孔底界（m）", "射孔顶界（m）", "射孔长度（m）", "簇间距",
+                "孔密\n(孔/m)", "桥塞位置", "地层破裂压力差\n（Mpa）", "地层破裂压力（Mpa）", "自然伽马（API）",
+                "有机碳含量\n（%）", "孔隙度（%）", "渗透率\n（md）", "含水饱和度\n（%）", "总含气量（m3/t）",
+                "脆性矿物（%）", "碳酸盐岩含量（%）", "硅质含量（%）", "粘土含量（%）",
+                "杨氏模量（Mpa）", "最小水平应力（Mpa ）", "最大水平应力\n（Mpa ）", "分段分类"
+            ]
+            # 第2行表头（补充单位/说明）
+            headers_r2 = [
+                None, None, None, None, None, None,
+                None, None, None, None,
+                None, None, None, None, None,
+                None, None, None, None, None,
+                None, None, None, None,
+                None, None, None, None
+            ]
+
+            for c, h in enumerate(headers_r1, 1):
+                ws.cell(row=1, column=c, value=h)
+            for c, h in enumerate(headers_r2, 1):
+                ws.cell(row=2, column=c, value=h)
+
+            # 合并表头中跨行相同的列
+            merge_header_ranges = [
+                'A1:A2', 'B1:B2', 'C1:C2', 'D1:D2', 'E1:E2', 'F1:F2',
+                'G1:G2', 'H1:H2', 'I1:I2', 'J1:J2', 'K1:K2', 'L1:L2',
+                'M1:M2', 'N1:N2', 'O1:O2', 'P1:P2', 'Q1:Q2', 'R1:R2',
+                'S1:S2', 'T1:T2', 'U1:U2', 'V1:V2', 'W1:W2', 'X1:X2',
+                'Y1:Y2', 'Z1:Z2', 'AA1:AA2', 'AB1:AB2'
+            ]
+            for mr in merge_header_ranges:
+                ws.merge_cells(mr)
+
+            # 表头样式
+            header_font = Font(name='微软雅黑', bold=True, size=10)
+            header_align = Alignment(horizontal='center', vertical='center', wrap_text=True)
+            thin_border = Border(
+                left=Side(style='thin'), right=Side(style='thin'),
+                top=Side(style='thin'), bottom=Side(style='thin')
+            )
+            for row in ws.iter_rows(min_row=1, max_row=2, min_col=1, max_col=28):
+                for cell in row:
+                    cell.font = header_font
+                    cell.alignment = header_align
+                    cell.border = thin_border
+                    cell.fill = PatternFill(start_color='D9E1F2', end_color='D9E1F2', fill_type='solid')
+
+            # --- 数据行 ---
+            current_row = 3
+            # 按分段序号升序排列（深部在前，seg_id小在前）
+            segments_sorted = sorted(segments, key=lambda x: x["seg_id"])
+            prev_cluster_top = None  # 记录上一簇顶界，用于跨段计算簇间距 J(N)=H(N-1)-G(N)
+            for seg_list_idx, seg in enumerate(segments_sorted):
+                seg_id = seg["seg_id"]
+                seg_top_d = seg["top"]
+                seg_bot_d = seg["bot"]
+                seg_length = seg["length"]
+                # 簇按深度从深到浅排列（反转）
+                clusters = list(reversed(seg["clusters"]))
+                n_cl = len(clusters)
+
+                # 段级数据
+                seg_formation = curve_mode_in_seg(seg["top_idx"], seg["bot_idx"], formation_v)
+                seg_bp_avg = safe_val(seg["bp_avg"], 2)
+
+                # 射孔簇位置的破裂压力差
+                cluster_bp_vals = []
+                for cl in seg["clusters"]:
+                    cl_bp_val = curve_at_cluster(cl["idx"], bp_v, sample_rate)
+                    if cl_bp_val is not None:
+                        cluster_bp_vals.append(cl_bp_val)
+                if len(cluster_bp_vals) >= 2:
+                    seg_bp_diff = round(max(cluster_bp_vals) - min(cluster_bp_vals), 2)
+                else:
+                    seg_bp_diff = "/"
+
+                # 段级曲线平均值
+                seg_gr_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], gr_v), 2)
+                seg_gas_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], gas_content_v), 2)
+                seg_toc_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], toc_v), 2)
+                seg_porosity_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], porosity_v), 2)
+                seg_perm_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], perm_v), 2)
+                seg_sw_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], sw_v), 2)
+                raw_brittle = curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], brittle_v)
+                seg_brittle_avg = safe_val(raw_brittle * 100, 2) if raw_brittle is not None else None
+                seg_carbonate_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], carbonate_v), 2)
+                seg_silica_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], silica_v), 2)
+                seg_clay_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], clay_v), 2)
+                seg_ym_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], ym_v), 2)
+                seg_sh_min_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], sh_min_v), 2)
+                seg_sh_max_avg = safe_val(curve_avg_in_seg(seg["top_idx"], seg["bot_idx"], sh_max_v), 2)
+
+                # 分段类别（主体段/渐进段/风险段）
+                seg_category = seg.get("category", "主体段")
+
+                # 桥塞位置：当前段顶深（最顶部段无桥塞）
+                plug_pos = None
+                if seg_list_idx > 0:
+                    plug_pos = safe_val(seg_top_d, 1)
+
+                for ci, cl in enumerate(clusters):
+                    row = current_row + ci
+
+                    # 簇级数据
+                    cl_idx = cl["idx"]
+                    cl_depth = cl["depth"]
+                    cl_top_d = cl["top"]
+                    cl_bot_d = cl["bot"]
+                    cl_length = cl["bot"] - cl["top"]
+
+                    # 簇间距：J(N) = H(N-1) - G(N)，即上一簇顶界 - 当前簇底界（跨段计算）
+                    if prev_cluster_top is not None:
+                        spacing = safe_val(prev_cluster_top - cl["bot"], 1)
+                    else:
+                        spacing = "/"
+                    prev_cluster_top = cl["top"]
+
+                    # 簇位置曲线值
+                    cl_bp = safe_val(curve_at_cluster(cl_idx, bp_v, sample_rate), 2)
+                    cl_gr = safe_val(curve_at_cluster(cl_idx, gr_v, sample_rate), 2)
+                    cl_gas = safe_val(curve_at_cluster(cl_idx, gas_content_v, sample_rate), 2)
+                    cl_toc = safe_val(curve_at_cluster(cl_idx, toc_v, sample_rate), 2)
+                    cl_porosity = safe_val(curve_at_cluster(cl_idx, porosity_v, sample_rate), 2)
+                    cl_perm = safe_val(curve_at_cluster(cl_idx, perm_v, sample_rate), 2)
+                    cl_sw = safe_val(curve_at_cluster(cl_idx, sw_v, sample_rate), 2)
+                    raw_cl_brittle = curve_at_cluster(cl_idx, brittle_v, sample_rate)
+                    cl_brittle = safe_val(raw_cl_brittle * 100, 2) if raw_cl_brittle is not None else None
+                    cl_carbonate = safe_val(curve_at_cluster(cl_idx, carbonate_v, sample_rate), 2)
+                    cl_silica = safe_val(curve_at_cluster(cl_idx, silica_v, sample_rate), 2)
+                    cl_clay = safe_val(curve_at_cluster(cl_idx, clay_v, sample_rate), 2)
+                    cl_ym = safe_val(curve_at_cluster(cl_idx, ym_v, sample_rate), 2)
+                    cl_sh_min = safe_val(curve_at_cluster(cl_idx, sh_min_v, sample_rate), 2)
+                    cl_sh_max = safe_val(curve_at_cluster(cl_idx, sh_max_v, sample_rate), 2)
+
+                    # 写入行数据
+                    if ci == 0:
+                        # 第一行：段级+簇级
+                        ws.cell(row=row, column=1, value=seg_id)           # A: 段数
+                        ws.cell(row=row, column=2, value=safe_val(seg_bot_d, 1))   # B: 分段底界
+                        ws.cell(row=row, column=3, value=safe_val(seg_top_d, 1))   # C: 分段顶界
+                        ws.cell(row=row, column=4, value=safe_val(seg_length, 1))  # D: 段长
+                        ws.cell(row=row, column=5, value=seg_formation)    # E: 层位
+                        ws.cell(row=row, column=6, value=n_cl)            # F: 簇数
+                    # G-J: 簇级（每行都写）
+                    ws.cell(row=row, column=7, value=safe_val(cl_bot_d, 1))   # G: 射孔底界
+                    ws.cell(row=row, column=8, value=safe_val(cl_top_d, 1))   # H: 射孔顶界
+                    ws.cell(row=row, column=9, value=safe_val(cl_length, 1))  # I: 射孔长度
+                    ws.cell(row=row, column=10, value=spacing)  # J: 簇间距
+                    # K: 孔密(孔/m) - 暂不计算，留空
+                    ws.cell(row=row, column=11, value=None)      # K: 孔密(孔/m)
+
+                    if ci == 0:
+                        ws.cell(row=row, column=12, value=plug_pos)       # L: 桥塞位置
+                        ws.cell(row=row, column=13, value=seg_bp_diff)    # M: 地层破裂压力差
+                        ws.cell(row=row, column=14, value=seg_bp_avg)     # N: 地层破裂压力
+                        ws.cell(row=row, column=15, value=seg_gr_avg)     # O: 自然伽马
+                        ws.cell(row=row, column=16, value=seg_toc_avg)    # P: 有机碳含量
+                        ws.cell(row=row, column=17, value=seg_porosity_avg)  # Q: 孔隙度
+                        ws.cell(row=row, column=18, value=seg_perm_avg)      # R: 渗透率
+                        ws.cell(row=row, column=19, value=seg_sw_avg)        # S: 含水饱和度
+                        ws.cell(row=row, column=20, value=seg_gas_avg)       # T: 总含气量
+                        ws.cell(row=row, column=21, value=seg_brittle_avg)   # U: 脆性矿物
+                        ws.cell(row=row, column=22, value=seg_carbonate_avg) # V: 碳酸盐岩含量
+                        ws.cell(row=row, column=23, value=seg_silica_avg)    # W: 硅质含量
+                        ws.cell(row=row, column=24, value=seg_clay_avg)      # X: 粘土含量
+                        ws.cell(row=row, column=25, value=seg_ym_avg)        # Y: 杨氏模量
+                        ws.cell(row=row, column=26, value=seg_sh_min_avg)    # Z: 最小水平应力
+                        ws.cell(row=row, column=27, value=seg_sh_max_avg)    # AA: 最大水平应力
+                        ws.cell(row=row, column=28, value=seg_category)      # AB: 分段分类
+                    else:
+                        # 非首行：簇级曲线值
+                        ws.cell(row=row, column=14, value=cl_bp)       # N: 破裂压力
+                        ws.cell(row=row, column=15, value=cl_gr)       # O: 自然伽马
+                        ws.cell(row=row, column=16, value=cl_toc)      # P: 有机碳含量
+                        ws.cell(row=row, column=17, value=cl_porosity) # Q: 孔隙度
+                        ws.cell(row=row, column=18, value=cl_perm)     # R: 渗透率
+                        ws.cell(row=row, column=19, value=cl_sw)       # S: 含水饱和度
+                        ws.cell(row=row, column=20, value=cl_gas)      # T: 总含气量
+                        ws.cell(row=row, column=21, value=cl_brittle)  # U: 脆性矿物
+                        ws.cell(row=row, column=22, value=cl_carbonate) # V: 碳酸盐岩含量
+                        ws.cell(row=row, column=23, value=cl_silica)   # W: 硅质含量
+                        ws.cell(row=row, column=24, value=cl_clay)     # X: 粘土含量
+                        ws.cell(row=row, column=25, value=cl_ym)       # Y: 杨氏模量
+                        ws.cell(row=row, column=26, value=cl_sh_min)   # Z: 最小水平应力
+                        ws.cell(row=row, column=27, value=cl_sh_max)   # AA: 最大水平应力
+
+                # 合并段级单元格
+                if n_cl > 1:
+                    first_row = current_row
+                    last_row = current_row + n_cl - 1
+                    merge_cols = [1, 2, 3, 4, 5, 6, 12, 13, 28]
+                    for mc in merge_cols:
+                        col_letter = get_column_letter(mc)
+                        ws.merge_cells(f'{col_letter}{first_row}:{col_letter}{last_row}')
+
+                current_row += n_cl
+
+            # --- 格式美化 ---
+            data_font = Font(name='微软雅黑', size=10)
+            data_align = Alignment(horizontal='center', vertical='center', wrap_text=True)
+            for row in ws.iter_rows(min_row=3, max_row=current_row - 1, min_col=1, max_col=28):
+                for cell in row:
+                    cell.font = data_font
+                    cell.alignment = data_align
+                    cell.border = thin_border
+
+            # 列宽
+            col_widths = {
+                'A': 6, 'B': 14, 'C': 14, 'D': 10, 'E': 16, 'F': 6,
+                'G': 14, 'H': 14, 'I': 14, 'J': 10, 'K': 12,
+                'L': 14, 'M': 20, 'N': 18, 'O': 16,
+                'P': 16, 'Q': 12, 'R': 12, 'S': 14, 'T': 16,
+                'U': 14, 'V': 18, 'W': 14, 'X': 14,
+                'Y': 16, 'Z': 20, 'AA': 20, 'AB': 10
+            }
+            for col_letter, width in col_widths.items():
+                ws.column_dimensions[col_letter].width = width
+
+            # 冻结窗格（冻结前2行表头）
+            ws.freeze_panes = 'A3'
+
+            # 保存
+            wb.save(excel_output)
+            print(f"Excel成果已按模板格式导出到: {excel_output}")
+            excel_exported = True
+
+        except Exception as e:
+            print(f"Excel导出失败: {e}")
+            import traceback
+            traceback.print_exc()
+
+    # 10.2 CSV备选导出
+    if not excel_exported:
+        try:
+            import csv as csv_mod
+
+            csv_base = excel_output.replace(".xlsx", "").replace(".XLSX", "")
+            if csv_base == excel_output:
+                csv_base = "./perforation_result"
+
+            print(f"正在导出CSV成果到: {csv_base}_*.csv")
+
+            # 分段结果
+            seg_rows = []
+            for seg in segments:
+                seg_rows.append({
+                    "段号": seg["seg_id"],
+                    "段顶深(m)": safe_val(seg["top"], 1),
+                    "段底深(m)": safe_val(seg["bot"], 1),
+                    "段长(m)": safe_val(seg["length"], 1),
+                    "层位": curve_mode_in_seg(seg["top_idx"], seg["bot_idx"], formation_v),
+                    "簇数": len(seg["clusters"]),
+                    "段平均破裂压力(MPa)": safe_val(seg["bp_avg"], 2),
+                    "段内破裂压力差(MPa)": safe_val(seg["bp_diff"], 2),
+                    "分段类别": seg.get("category", "主体段")
+                })
+
+            csv_seg_path = f"{csv_base}_分段结果.csv"
+            if len(seg_rows) > 0:
+                with open(csv_seg_path, 'w', newline='', encoding='utf-8-sig') as f:
+                    writer_csv = csv_mod.DictWriter(f, fieldnames=seg_rows[0].keys())
+                    writer_csv.writeheader()
+                    writer_csv.writerows(seg_rows)
+                print(f"  分段结果已导出: {csv_seg_path}")
+
+            # 射孔簇设计
+            cl_rows = []
+            for seg in segments:
+                for cl in seg["clusters"]:
+                    cl_rows.append({
+                        "段号": seg["seg_id"],
+                        "簇号": f"{seg['seg_id']}-{cl['cluster_id']}",
+                        "簇顶深(m)": safe_val(cl["top"], 1),
+                        "簇底深(m)": safe_val(cl["bot"], 1),
+                        "簇长(m)": safe_val(cl["bot"] - cl["top"], 1),
+                        "簇中心深(m)": safe_val(cl["depth"], 1),
+                        "段类别": seg.get("category", "主体段")
+                    })
+
+            csv_cl_path = f"{csv_base}_射孔簇设计.csv"
+            if len(cl_rows) > 0:
+                with open(csv_cl_path, 'w', newline='', encoding='utf-8-sig') as f:
+                    writer_csv = csv_mod.DictWriter(f, fieldnames=cl_rows[0].keys())
+                    writer_csv.writeheader()
+                    writer_csv.writerows(cl_rows)
+                print(f"  射孔簇设计已导出: {csv_cl_path}")
+
+            print("CSV成果导出成功！")
+
+        except Exception as e:
+            print(f"CSV导出也失败: {e}")
+
+
+
+
+
+
+
+
+

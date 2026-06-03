@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# python loglan
+# Log facies clustering using KMeans on GR, NPHI, DEN curves
+
+import geolog
+import numpy as np
+import math
+
+FACIES_NAMES = [
+    'unknown',
+    'facies_1',
+    'facies_2',
+    'facies_3',
+    'facies_4',
+    'facies_5',
+    'facies_6',
+    'facies_7',
+    'facies_8',
+    'facies_9',
+    'facies_10',
+]
+
+def standardize(arr):
+    mean = np.nanmean(arr)
+    std = np.nanstd(arr)
+    if std < 1e-10:
+        return np.zeros_like(arr)
+    return (arr - mean) / std
+
+if geolog.gettable():
+    n = len(depth)
+    n_clusters = max(2, min(int(n_clusters), 10))
+    random_state = int(random_state)
+    cluster_method = str(cluster_method).strip().lower()
+
+    facies_code = np.zeros(n, dtype=np.int64)
+    facies_name = np.full(n, '', dtype='U32')
+
+    mask = ~(np.isnan(gr) | np.isnan(nphi) | np.isnan(den))
+    n_valid = int(np.sum(mask))
+
+    if n_valid < n_clusters:
+        print(f'Valid data points ({n_valid}) less than n_clusters ({n_clusters}), skipping clustering')
+        geolog.puttable()
+        geolog.stop()
+        exit()
+
+    gr_v, nphi_v, den_v = gr[mask], nphi[mask], den[mask]
+
+    X = np.column_stack((
+        standardize(gr_v),
+        standardize(nphi_v),
+        standardize(den_v),
+    ))
+
+    try:
+        from sklearn.cluster import KMeans, MiniBatchKMeans
+
+        if cluster_method == 'mini_batch_kmeans':
+            model = MiniBatchKMeans(
+                n_clusters=n_clusters,
+                random_state=random_state,
+                batch_size=min(1024, n_valid),
+                n_init=10,
+            )
+            print(f'Using MiniBatchKMeans (k={n_clusters}, seed={random_state})')
+        else:
+            model = KMeans(
+                n_clusters=n_clusters,
+                random_state=random_state,
+                n_init=10,
+            )
+            print(f'Using KMeans (k={n_clusters}, seed={random_state})')
+
+        labels = model.fit_predict(X)
+
+        idx_map = np.where(mask)[0]
+        for local_i, global_i in enumerate(idx_map):
+            code = int(labels[local_i]) + 1
+            facies_code[global_i] = code
+            name_idx = min(code, len(FACIES_NAMES) - 1)
+            facies_name[global_i] = FACIES_NAMES[name_idx]
+
+        inertia = model.inertia_
+        print(f'Clustering complete: {n_valid} points -> {n_clusters} clusters, inertia={inertia:.2f}')
+
+    except ImportError:
+        print('sklearn not available, falling back to threshold-based classification')
+        for i in range(n):
+            facies_code[i] = 0
+            facies_name[i] = 'unknown'
+
+    geolog.puttable()

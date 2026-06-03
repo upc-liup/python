@@ -1,0 +1,42 @@
+# spec : 分段合并程序
+LANGUAGE = PYTHON
+DESCRIPTION = 分段合并程序
+DESCRIPTION_DETAIL = "\# 分段合并程序\n\n\#\# 概述\n将相邻分段按指定范围合并，重新编号并统计段属性。\n\n\#\# 使用方法\n在 MERGE_RANGES 参数中填写合并范围，格式：2-3,5-7\n表示将段2和3合并为一段，段5、6、7合并为一段。\n未指定的段保持独立，所有段重新按深度编号。"
+MARKDOWN = Yes
+MODE:  ARG:                 VAR:                 TYPE:         REPEAT: DEFAULT:           VALIDATION: LOCATION: UNIT:    VISIBLE: TAB_LABEL: COMMENT=
+#====  ====                 ====                 =====         ======= ========           =========== ========= =====    ======== ========== ========                  
+INPUT  FILE_IN              file_in              FILE          ""      ""                 ""          ""        ""       TRUE     ""         "Input table (pipe)."
+INPUT  FILE_OUT             file_out             FILE          ""      ""                 ""          ""        ""       TRUE     ""         "Output table (pipe)."
+INPUT  SET_OUT              set_out              NAME_ALPHA*16 ""      PERF_DESIGN        ""          CONSTANT  ALPHA*16 TRUE     ""         ""
+INPUT  SET_IN               set_in               NAME_ALPHA*16 ""      PERF_DESIGN        ""          CONSTANT  ALPHA*16 TRUE     ""         ""
+INPUT  MERGE_RANGES         merge_ranges         NAME_ALPHA*64 ""      ""                 ""          CONSTANT  ALPHA*64 TRUE     ""         '"合并范围 (如 2-3,5-7)"'
+INPUT  DEPTH                depth                NAME_REAL     ""      DEPTH              ""          LOG       METRES   TRUE     ""         深度
+INPUT  SEG_NO               seg_no               NAME_INT      ""      SEG_NO             ""          LOG       ""       TRUE     ""         段号
+INPUT  SEG_TOP              seg_top              NAME_REAL     ""      SEG_TOP            ""          LOG       METRES   TRUE     ""         段顶深
+INPUT  SEG_BOT              seg_bot              NAME_REAL     ""      SEG_BOT            ""          LOG       METRES   TRUE     ""         段底深
+INPUT  SEG_LEN              seg_len              NAME_REAL     ""      SEG_LEN            ""          LOG       METRES   TRUE     ""         段长
+INPUT  SEG_RISK             seg_risk             NAME_INT      ""      SEG_RISK           ""          LOG       ""       TRUE     ""         段风险等级
+INPUT  SEG_BP_AVG           seg_bp_avg           NAME_REAL     ""      SEG_BP_AVG         ""          LOG       MPa      TRUE     ""         段平均破裂压力
+INPUT  SEG_BP_DIFF          seg_bp_diff          NAME_REAL     ""      SEG_BP_DIFF        ""          LOG       MPa      TRUE     ""         段内破裂压力差
+INPUT  CLUSTER_NO           cluster_no           NAME_INT      ""      CLUSTER_NO         ""          LOG       ""       TRUE     ""         簇号
+INPUT  CLUSTER_TOP          cluster_top          NAME_REAL     ""      CLUSTER_TOP        ""          LOG       METRES   TRUE     ""         簇顶深
+INPUT  CLUSTER_BOT          cluster_bot          NAME_REAL     ""      CLUSTER_BOT        ""          LOG       METRES   TRUE     ""         簇底深
+INPUT  PERF_FLAG            perf_flag            NAME_INT      ""      PERF_FLAG          ""          LOG       ""       TRUE     ""         射孔标志
+INPUT  SEG_CATEGORY         seg_category         NAME_ALPHA*16 ""      SEG_CATEGORY       ""          LOG       ALPHA*16 TRUE     ""         分段类别
+INPUT  SEG_CATEGORY_COLOR   seg_category_color   NAME_ALPHA*8  ""      SEG_CATEGORY_COLOR ""          LOG       ALPHA*8  TRUE     ""         分段类别颜色
+INPUT  CLUSTER_COUNT        cluster_count        NAME_INT      ""      CLUSTER_COUNT      ""          LOG       ""       TRUE     ""         射孔簇数量
+OUTPUT DEPTH_OUT            depth_out            NAME_REAL     ""      DEPTH              ""          LOG       METRES   TRUE     ""         深度
+OUTPUT SEG_NO_A             seg_no_a             NAME_INT      ""      SEG_NO             ""          LOG       ""       TRUE     ""         段号
+OUTPUT SEG_TOP_A            seg_top_a            NAME_REAL     ""      SEG_TOP            ""          LOG       METRES   TRUE     ""         段顶深
+OUTPUT SEG_BOT_A            seg_bot_a            NAME_REAL     ""      SEG_BOT            ""          LOG       METRES   TRUE     ""         段底深
+OUTPUT SEG_LEN_A            seg_len_a            NAME_REAL     ""      SEG_LEN            ""          LOG       METRES   TRUE     ""         段长
+OUTPUT SEG_RISK_A           seg_risk_a           NAME_INT      ""      SEG_RISK           ""          LOG       ""       TRUE     ""         段风险等级
+OUTPUT SEG_BP_AVG_A         seg_bp_avg_a         NAME_REAL     ""      SEG_BP_AVG         ""          LOG       MPa      TRUE     ""         段平均破裂压力
+OUTPUT SEG_BP_DIFF_A        seg_bp_diff_a        NAME_REAL     ""      SEG_BP_DIFF        ""          LOG       MPa      TRUE     ""         段内破裂压力差
+OUTPUT CLUSTER_NO_A         cluster_no_a         NAME_INT      ""      CLUSTER_NO         ""          LOG       ""       TRUE     ""         簇号
+OUTPUT CLUSTER_TOP_A        cluster_top_a        NAME_REAL     ""      CLUSTER_TOP        ""          LOG       METRES   TRUE     ""         簇顶深
+OUTPUT CLUSTER_BOT_A        cluster_bot_a        NAME_REAL     ""      CLUSTER_BOT        ""          LOG       METRES   TRUE     ""         簇底深
+OUTPUT PERF_FLAG_A          perf_flag_a          NAME_INT      ""      PERF_FLAG          ""          LOG       ""       TRUE     ""         射孔标志
+OUTPUT SEG_CATEGORY_A       seg_category_a       NAME_ALPHA*16 ""      SEG_CATEGORY       ""          LOG       ALPHA*16 TRUE     ""         分段类别
+OUTPUT SEG_CATEGORY_COLOR_A seg_category_color_a NAME_ALPHA*8  ""      SEG_CATEGORY_COLOR ""          LOG       ALPHA*8  TRUE     ""         分段类别颜色
+OUTPUT CLUSTER_COUNT_A      cluster_count_a      NAME_INT      ""      CLUSTER_COUNT      ""          LOG       ""       TRUE     ""         射孔簇数量

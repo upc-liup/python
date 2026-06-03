@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# python loglan
+import geolog
+import numpy as np
+import math
+
+def pinn_forward_numpy(x, w):
+    """Forward pass of the PINN in pure numpy.
+
+    Architecture: Linear(5,128) -> Tanh -> 5x Linear(128,128)+Tanh
+                   -> Linear(128,4) -> SoftMax
+
+    Weight keys from PyTorch state_dict:
+      net.0, net.2, net.4, net.6, net.8, net.10, net.12
+    """
+    h = np.tanh(x.dot(w['net.0.weight'].T) + w['net.0.bias'])
+    h = np.tanh(h.dot(w['net.2.weight'].T) + w['net.2.bias'])
+    h = np.tanh(h.dot(w['net.4.weight'].T) + w['net.4.bias'])
+    h = np.tanh(h.dot(w['net.6.weight'].T) + w['net.6.bias'])
+    h = np.tanh(h.dot(w['net.8.weight'].T) + w['net.8.bias'])
+    h = np.tanh(h.dot(w['net.10.weight'].T) + w['net.10.bias'])
+    raw = h.dot(w['net.12.weight'].T) + w['net.12.bias']
+    # Numerically stable softmax
+    raw_max = raw.max(axis=1, keepdims=True)
+    exp = np.exp(raw - raw_max)
+    out = exp / exp.sum(axis=1, keepdims=True)
+    return out
+
+
+def predict_mineralogy(gr, den, nphi, dtco, rt, w):
+    """Predict quartz, feldspar, calcite, porosity from well log curves."""
+    n = len(gr)
+    quartz = np.full(n, math.nan)
+    feldspar = np.full(n, math.nan)
+    calcite = np.full(n, math.nan)
+    porosity = np.full(n, math.nan)
+
+    x_min = w['x_min']
+    x_max = w['x_max']
+    eps = 1e-8
+
+    # Find valid samples (no missing values)
+    valid = ~(np.isnan(gr) | np.isnan(den) | np.isnan(nphi) |
+              np.isnan(dtco) | np.isnan(rt))
+    idx = np.where(valid)[0]
+    if len(idx) == 0:
+        return quartz, feldspar, calcite, porosity
+
+    # Build input matrix and normalize
+    X = np.column_stack([gr[idx], den[idx], nphi[idx], dtco[idx], rt[idx]])
+    X_norm = (X - x_min) / (x_max - x_min + eps)
+
+    # Predict
+    pred = pinn_forward_numpy(X_norm, w)
+
+    quartz[idx] = pred[:, 0]
+    feldspar[idx] = pred[:, 1]
+    calcite[idx] = pred[:, 2]
+    porosity[idx] = pred[:, 3]
+
+    return quartz, feldspar, calcite, porosity
+
+
+if geolog.gettable():
+    # Load pre-trained model weights
+    try:
+        w = np.load(model_path)
+    except Exception as e:
+        raise RuntimeError(f"Failed to load model from {model_path}: {e}")
+
+    # Predict mineralogy
+    quartz, feldspar, calcite, porosity = predict_mineralogy(
+        gr, den, nphi, dtco, rt, w
+    )
+
+    geolog.puttable()

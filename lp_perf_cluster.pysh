@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+# python loglan
+# 射孔簇位置优化设计程序（对已有分段重新设计射孔簇）
+# 在 lp_seg_perf 运行后使用，对指定分段号重新设计射孔簇
+# 输入曲线: depth, press_frac, risk_level, dogleg, fault_flag, cement_quality,
+#            leak_rate, coupling_flag, seg_no, seg_top, seg_bot
+# 输出变量: DEPTH_OUT, CLUSTER_NO, CLUSTER_TOP, CLUSTER_BOT, PERF_FLAG, CLUSTER_COUNT
+
+import geolog
+import numpy as np
+import math
+
+if geolog.gettable():
+
+    n = len(depth)
+
+    # ================================================================
+    # 0. 初始化输出数组（从旧数据复制，非目标分段保持不变）
+    # ================================================================
+    depth_out = depth.copy()
+
+    cluster_no = old_cluster_no.copy() if old_cluster_no is not None else np.zeros(n, dtype=np.int64)
+    cluster_top = old_cluster_top.copy() if old_cluster_top is not None else np.full(n, math.nan, dtype=np.float64)
+    cluster_bot = old_cluster_bot.copy() if old_cluster_bot is not None else np.full(n, math.nan, dtype=np.float64)
+    perf_flag = old_perf_flag.copy() if old_perf_flag is not None else np.zeros(n, dtype=np.int64)
+    cluster_count = old_cluster_count.copy() if old_cluster_count is not None else np.zeros(n, dtype=np.int64)
+
+    print(f"旧数据读取: cluster_no max={np.max(cluster_no)}, perf_flag sum={np.sum(perf_flag)}, cluster_count max={np.max(cluster_count)}")
+
+    # ================================================================
+    # 1. 参数验证与范围限制
+    # ================================================================
+    try:
+        cluster_spacing_min = max(5.0, min(float(cluster_spacing_min), 15.0))
+    except:
+        cluster_spacing_min = 8.0
+
+    try:
+        cluster_spacing_max = max(cluster_spacing_min, min(float(cluster_spacing_max), 20.0))
+    except:
+        cluster_spacing_max = 12.0
+
+    try:
+        cluster_length = max(0.3, min(float(cluster_length), 2.0))
+    except:
+        cluster_length = 0.5
+
+    try:
+        clusters_per_seg = max(2, min(int(clusters_per_seg), 50))
+    except:
+        clusters_per_seg = 6
+
+    try:
+        cluster_boundary_dist = max(2.0, min(float(cluster_boundary_dist), 10.0))
+    except:
+        cluster_boundary_dist = 4.0
+
+    try:
+        fault_avoid = max(5.0, min(float(fault_avoid), 50.0))
+    except:
+        fault_avoid = 20.0
+
+    try:
+        leak_avoid = max(3.0, min(float(leak_avoid), 30.0))
+    except:
+        leak_avoid = 10.0
+
+    try:
+        dogleg_thr = max(1.0, min(float(dogleg_thr), 10.0))
+    except:
+        dogleg_thr = 3.0
+
+    try:
+        bp_diff_max = max(2.0, min(float(bp_diff_max), 15.0))
+    except:
+        bp_diff_max = 6.0
+
+    try:
+        cement_thr = max(0.1, min(float(cement_thr), 0.9))
+    except:
+        cement_thr = 0.3
+
+    try:
+        leak_thr = max(1.0, min(float(leak_thr), 50.0))
+    except:
+        leak_thr = 5.0
+
+    try:
+        coupling_avoid = max(0.5, min(float(coupling_avoid), 20.0))
+    except:
+        coupling_avoid = 3.0
+
+    # 解析分段号参数（空格分隔，如 "2 3 5 7 8"）
+    print(f"原始 segment_numbers = '{segment_numbers}' (type={type(segment_numbers).__name__})")
+    try:
+        seg_nums_str = str(segment_numbers).strip()
+        if seg_nums_str:
+            target_seg_nums = [int(s.strip()) for s in seg_nums_str.split() if s.strip()]
+        else:
+            target_seg_nums = []
+    except Exception as e:
+        print(f"解析 segment_numbers 失败: {e}")
+        target_seg_nums = []
+
+    if len(target_seg_nums) == 0:
+        print("警告: 未指定分段号，请在 segment_numbers 参数中填写需要重新设计射孔簇的分段号（空格分隔）")
+        geolog.puttable()
+        exit()
+
+    print(f"目标分段号: {target_seg_nums}")
+
+    # ================================================================
+    # 2. 有效数据筛选
+    # ================================================================
+    valid_mask = ~np.isnan(depth)
+    n_valid = np.sum(valid_mask)
+
+    if n_valid < 10:
+        print("有效数据不足10个点，无法进行射孔簇设计")
+        geolog.puttable()
+        geolog.stop()
+        exit()
+
+    depth_v = depth[valid_mask]
+    valid_indices = np.where(valid_mask)[0]
+
+    # 计算平均采样率
+    if n_valid > 1:
+        sample_rate = np.median(np.diff(depth_v))
+    else:
+        sample_rate = 0.1524
+
+    # 安全获取曲线数据
+    bp_v = press_frac[valid_mask] if press_frac is not None else np.full(n_valid, math.nan)
+    risk_v = risk_level[valid_mask].astype(float) if risk_level is not None else np.full(n_valid, 1.0)
+    dogleg_v = dogleg[valid_mask] if dogleg is not None else np.full(n_valid, 0.0)
+    fault_v = fault_flag[valid_mask].astype(float) if fault_flag is not None else np.full(n_valid, 0.0)
+
+    cement_v = np.full(n_valid, "", dtype='U16')
+    try:
+        if cement_quality is not None:
+            cement_raw = cement_quality[valid_mask]
+            cement_v = np.array([str(s).strip() if str(s).strip() != "" and str(s).strip().lower() != "nan" else "" for s in cement_raw])
+    except:
+        pass
+
+    leak_v = leak_rate[valid_mask] if leak_rate is not None else np.full(n_valid, 0.0)
+    coupling_v = coupling_flag[valid_mask].astype(float) if coupling_flag is not None else np.full(n_valid, 0.0)
+
+    # 读取分段信息（来自 lp_seg_perf 的输出）
+    seg_no_v = seg_no[valid_mask] if seg_no is not None else np.zeros(n_valid, dtype=np.int64)
+    seg_top_v = seg_top[valid_mask] if seg_top is not None else np.full(n_valid, math.nan)
+    seg_bot_v = seg_bot[valid_mask] if seg_bot is not None else np.full(n_valid, math.nan)
+
+    unique_seg_nos = np.unique(seg_no_v[~np.isnan(seg_no_v)]).astype(int)
+    print(f"输入表中存在的分段号: {list(unique_seg_nos)}")
+
+    # ================================================================
+    # 3. 构建避射标志
+    # ================================================================
+    avoid = np.zeros(n_valid, dtype=np.int64)
+    avoid_msg = np.full(n_valid, "", dtype='U64')
+
+    # 3.1 断层避射
+    fault_indices = np.where(fault_v >= 1)[0]
+    fault_radius = max(1, int(fault_avoid / sample_rate))
+    for fi in fault_indices:
+        top_idx = max(0, fi - fault_radius)
+        bot_idx = min(n_valid - 1, fi + fault_radius)
+        for k in range(top_idx, bot_idx + 1):
+            avoid[k] = 1
+            if len(avoid_msg[k]) == 0:
+                avoid_msg[k] = "断层避射"
+            else:
+                avoid_msg[k] = avoid_msg[k] + "+断层"
+
+    # 3.2 狗腿度避射
+    high_dogleg = np.where(dogleg_v > dogleg_thr)[0]
+    for di in high_dogleg:
+        avoid[di] = 1
+        if len(avoid_msg[di]) == 0:
+            avoid_msg[di] = "狗腿度异常"
+        else:
+            avoid_msg[di] = avoid_msg[di] + "+狗腿度"
+
+    # 3.3 固井质量差避射
+    i = 0
+    while i < n_valid:
+        if cement_v[i] == "差":
+            start_i = i
+            while i < n_valid and cement_v[i] == "差":
+                i += 1
+            end_i = i - 1
+            bad_len = depth_v[end_i] - depth_v[start_i]
+            if bad_len < 10.0:
+                for k in range(start_i, end_i + 1):
+                    avoid[k] = 1
+                    if len(avoid_msg[k]) == 0:
+                        avoid_msg[k] = "固井质量差"
+                    else:
+                        avoid_msg[k] = avoid_msg[k] + "+固井"
+        else:
+            i += 1
+
+    # 3.4 严重漏失避射
+    severe_leak = np.where((leak_v > leak_thr) & (~np.isnan(leak_v)))[0]
+    leak_radius = max(1, int(leak_avoid / sample_rate))
+    for li in severe_leak:
+        top_idx = max(0, li - leak_radius)
+        bot_idx = min(n_valid - 1, li + leak_radius)
+        for k in range(top_idx, bot_idx + 1):
+            avoid[k] = 1
+            if len(avoid_msg[k]) == 0:
+                avoid_msg[k] = "漏失避射"
+            else:
+                avoid_msg[k] = avoid_msg[k] + "+漏失"
+
+    # 3.5 套管接箍避射
+    coupling_indices = np.where(coupling_v >= 1)[0]
+    coupling_radius = max(1, int(coupling_avoid / sample_rate))
+    for ci in coupling_indices:
+        top_idx = max(0, ci - coupling_radius)
+        bot_idx = min(n_valid - 1, ci + coupling_radius)
+        for k in range(top_idx, bot_idx + 1):
+            avoid[k] = 1
+            if len(avoid_msg[k]) == 0:
+                avoid_msg[k] = "接箍避射"
+            else:
+                avoid_msg[k] = avoid_msg[k] + "+接箍"
+
+    n_avoid = np.sum(avoid)
+    print(f"避射统计: {n_avoid}/{n_valid} 点被标记为避射 ({100.0*n_avoid/max(n_valid,1):.1f}%)")
+
+    # ================================================================
+    # 4. 从 seg_no 提取分段信息（仅目标分段）
+    # ================================================================
+    segments = []
+
+    for seg_num in target_seg_nums:
+        seg_mask = (seg_no_v == seg_num)
+        seg_indices = np.where(seg_mask)[0]
+
+        if len(seg_indices) == 0:
+            print(f"警告: 分段号 {seg_num} 未找到")
+            continue
+
+        top_idx = int(seg_indices[0])
+        bot_idx = int(seg_indices[-1])
+
+        # 使用 seg_top/seg_bot 或实际深度边界
+        seg_top_d = seg_top_v[top_idx] if not math.isnan(seg_top_v[top_idx]) else depth_v[top_idx]
+        seg_bot_d = seg_bot_v[bot_idx] if not math.isnan(seg_bot_v[bot_idx]) else depth_v[bot_idx]
+
+        # 调整索引使边界精确匹配 seg_top/seg_bot
+        top_idx = np.searchsorted(depth_v, seg_top_d, side="left")
+        top_idx = max(0, min(top_idx, n_valid - 1))
+        bot_idx = np.searchsorted(depth_v, seg_bot_d, side="right") - 1
+        bot_idx = max(top_idx, min(bot_idx, n_valid - 1))
+
+        seg_length = depth_v[bot_idx] - depth_v[top_idx]
+
+        # 计算段属性
+        seg_m = np.zeros(n_valid, dtype=bool)
+        seg_m[top_idx:bot_idx + 1] = True
+        seg_usable = seg_m & (avoid == 0)
+
+        if np.sum(seg_usable) > 0:
+            seg_risk_max = int(np.nanmax(risk_v[seg_usable]))
+        else:
+            seg_risk_max = int(np.nanmax(risk_v[top_idx:bot_idx + 1])) if bot_idx > top_idx else 1
+
+        seg_bp_vals = bp_v[seg_m & ~np.isnan(bp_v)]
+        if len(seg_bp_vals) > 0:
+            seg_bp_mean = np.nanmean(seg_bp_vals)
+            seg_bp_range = np.nanmax(seg_bp_vals) - np.nanmin(seg_bp_vals)
+        else:
+            seg_bp_mean = math.nan
+            seg_bp_range = math.nan
+
+        segments.append({
+            "seg_id": seg_num,
+            "top_idx": top_idx,
+            "bot_idx": bot_idx,
+            "top": depth_v[top_idx],
+            "bot": depth_v[bot_idx],
+            "length": seg_length,
+            "risk": seg_risk_max,
+            "bp_avg": seg_bp_mean,
+            "bp_diff": seg_bp_range,
+            "clusters": []
+        })
+
+    if len(segments) == 0:
+        print("错误: 未找到任何有效的目标分段")
+        geolog.puttable()
+        exit()
+
+    print(f"找到 {len(segments)} 个目标分段")
+    for seg in segments:
+        print(f"  段{seg['seg_id']}: {seg['top']:.1f}-{seg['bot']:.1f}m, 长{seg['length']:.1f}m, 风险{seg['risk']}")
+
+    # 清除目标分段的旧射孔簇数据，避免新旧数据混合
+    for seg in segments:
+        top_orig = valid_indices[seg["top_idx"]]
+        bot_orig = valid_indices[min(seg["bot_idx"], len(valid_indices) - 1)]
+        for j in range(top_orig, bot_orig + 1):
+            if j < n:
+                cluster_no[j] = 0
+                cluster_top[j] = math.nan
+                cluster_bot[j] = math.nan
+                perf_flag[j] = 0
+                cluster_count[j] = 0
+    print("已清除目标分段的旧射孔簇数据")
+
+    # ================================================================
+    # 5. 射孔簇位置优化（对目标分段重新设计射孔簇）
+    #    原则:
+    #    - 均匀布设: 段内各簇沿井段均匀布设，避开套管接箍
+    #    - 簇间距约束: >= cluster_spacing_min
+    #    - 边界约束: 首簇距段顶>=cluster_boundary_dist, 末簇距段底>=cluster_boundary_dist
+    #    - 应力匹配: 段内各簇破裂压力差值<=bp_diff_max, 优先选破裂压力低值点
+    #    - 禁忌避射: 避开应力差异大层界面、套管接箍、狗腿度>3°、固井质量差段
+    # ================================================================
+    for seg in segments:
+        top_idx = seg["top_idx"]
+        bot_idx = seg["bot_idx"]
+
+        seg_mask = np.zeros(n_valid, dtype=bool)
+        seg_mask[top_idx:bot_idx + 1] = True
+        seg_usable = seg_mask & (avoid == 0)
+        usable_indices = np.where(seg_usable)[0]
+
+        if len(usable_indices) < 1:
+            continue
+
+        usable_depths = depth_v[usable_indices]
+        seg_top_d = seg["top"]
+        seg_bot_d = seg["bot"]
+
+        # 5.1 确定有效布簇范围（边界约束）
+        cluster_min_d = seg_top_d + cluster_boundary_dist
+        cluster_max_d = seg_bot_d - cluster_boundary_dist
+
+        boundary_mask = (usable_depths >= cluster_min_d) & (usable_depths <= cluster_max_d)
+        boundary_indices = usable_indices[boundary_mask]
+        boundary_depths = usable_depths[boundary_mask]
+
+        if len(boundary_depths) < 1:
+            cluster_min_d = seg_top_d + cluster_boundary_dist * 0.5
+            cluster_max_d = seg_bot_d - cluster_boundary_dist * 0.5
+            boundary_mask = (usable_depths >= cluster_min_d) & (usable_depths <= cluster_max_d)
+            boundary_indices = usable_indices[boundary_mask]
+            boundary_depths = usable_depths[boundary_mask]
+
+        if len(boundary_depths) < 1:
+            continue
+
+        cluster_range_length = boundary_depths[-1] - boundary_depths[0]
+
+        # 5.2 固定簇数 = clusters_per_seg（默认6簇/段）
+        n_clusters = int(clusters_per_seg)
+
+        if cluster_range_length < cluster_spacing_min:
+            n_clusters = 1
+        else:
+            max_possible = max(1, int(cluster_range_length / cluster_spacing_min) + 1)
+            if n_clusters > max_possible:
+                n_clusters = max_possible
+
+        # 计算均匀间距
+        if n_clusters <= 1:
+            actual_spacing = 0.0
+        else:
+            actual_spacing = cluster_range_length / (n_clusters - 1)
+
+        # 5.3 均匀布簇 + 应力匹配（严格间距约束：间距 >= cluster_spacing_min）
+        clusters = []
+        if n_clusters > 0 and len(boundary_depths) > 0:
+            if n_clusters == 1:
+                cluster_targets = [boundary_depths[len(boundary_depths) // 2]]
+            else:
+                cluster_targets = [boundary_depths[0] + c * actual_spacing
+                                   for c in range(n_clusters)]
+
+            for c, target_d in enumerate(cluster_targets):
+                # 找到最近的可用点
+                nearest = np.argmin(np.abs(boundary_depths - target_d))
+                nearest_idx = boundary_indices[nearest]
+
+                # 应力匹配: 在目标位置附近搜索破裂压力低值点
+                if n_clusters > 1 and actual_spacing > cluster_spacing_min:
+                    search_half = max(1, int((actual_spacing - cluster_spacing_min) / sample_rate / 2))
+                else:
+                    search_half = max(1, int(cluster_spacing_min / sample_rate / 4))
+                lo = max(0, nearest - search_half)
+                hi = min(len(boundary_indices) - 1, nearest + search_half)
+                search_indices = boundary_indices[lo:hi + 1]
+
+                best_idx = nearest_idx
+                if len(search_indices) > 0:
+                    search_bp = bp_v[search_indices]
+                    valid_bp_mask = ~np.isnan(search_bp)
+                    if np.sum(valid_bp_mask) > 0:
+                        valid_search = search_indices[valid_bp_mask]
+                        valid_bp_vals = search_bp[valid_bp_mask]
+
+                        sorted_order = np.argsort(valid_bp_vals)
+                        best_idx = valid_search[sorted_order[0]]
+
+                        # 检查应力差 + 间距约束
+                        if len(clusters) > 0:
+                            prev_depth = depth_v[clusters[-1]["idx"]]
+                            prev_bp = bp_v[clusters[-1]["idx"]]
+                            if not np.isnan(prev_bp):
+                                found_valid = False
+                                for si in sorted_order:
+                                    candidate_idx = valid_search[si]
+                                    candidate_d = depth_v[candidate_idx]
+                                    spacing_to_prev = abs(candidate_d - prev_depth)
+                                    if spacing_to_prev < cluster_spacing_min:
+                                        continue
+                                    candidate_bp = valid_bp_vals[si]
+                                    if abs(candidate_bp - prev_bp) <= bp_diff_max:
+                                        best_idx = candidate_idx
+                                        found_valid = True
+                                        break
+                                if not found_valid:
+                                    for si in sorted_order:
+                                        candidate_idx = valid_search[si]
+                                        candidate_d = depth_v[candidate_idx]
+                                        spacing_to_prev = abs(candidate_d - prev_depth)
+                                        if spacing_to_prev >= cluster_spacing_min:
+                                            best_idx = candidate_idx
+                                            found_valid = True
+                                            break
+                                if not found_valid:
+                                    best_idx = nearest_idx
+
+                # 最终间距验证
+                if len(clusters) > 0:
+                    prev_depth = depth_v[clusters[-1]["idx"]]
+                    best_depth = depth_v[best_idx]
+                    spacing = abs(best_depth - prev_depth)
+                    if spacing < cluster_spacing_min:
+                        best_idx = nearest_idx
+                        fallback_depth = depth_v[nearest_idx]
+                        if abs(fallback_depth - prev_depth) < cluster_spacing_min:
+                            for bi in range(nearest, len(boundary_indices)):
+                                test_d = depth_v[boundary_indices[bi]]
+                                if abs(test_d - prev_depth) >= cluster_spacing_min:
+                                    best_idx = boundary_indices[bi]
+                                    break
+
+                clusters.append({
+                    "cluster_id": c + 1,
+                    "depth": depth_v[best_idx],
+                    "top": depth_v[best_idx] - cluster_length / 2.0,
+                    "bot": depth_v[best_idx] + cluster_length / 2.0,
+                    "idx": best_idx
+                })
+
+        seg["clusters"] = clusters
+
+    print(f"射孔簇设计完成: 总计{sum(len(s['clusters']) for s in segments)}簇")
+    for seg in segments:
+        cl_depths = [f"{cl['depth']:.1f}" for cl in seg['clusters']]
+        print(f"  段{seg['seg_id']}: {len(seg['clusters'])}簇, 深度=[{', '.join(cl_depths)}]")
+
+    # ================================================================
+    # 6. 将射孔簇结果映射到原始深度点
+    # ================================================================
+    for seg in segments:
+        n_cl = len(seg["clusters"])
+        top_orig = valid_indices[seg["top_idx"]]
+        bot_orig = valid_indices[min(seg["bot_idx"], len(valid_indices) - 1)]
+
+        for j in range(top_orig, bot_orig + 1):
+            if j < n:
+                cluster_count[j] = n_cl
+
+        for cl in seg["clusters"]:
+            cl_top_d = cl["top"]
+            cl_bot_d = cl["bot"]
+
+            cl_mask = (depth >= cl_top_d) & (depth <= cl_bot_d)
+            cl_indices = np.where(cl_mask)[0]
+
+            for j in cl_indices:
+                if j < n:
+                    cluster_no[j] = cl["cluster_id"]
+                    cluster_top[j] = cl_top_d
+                    cluster_bot[j] = cl_bot_d
+                    perf_flag[j] = 1
+
+    # ================================================================
+    # 7. 输出到Geolog数据库
+    # ================================================================
+    n_perf = np.sum(perf_flag == 1)
+    n_cluster = np.sum(cluster_no > 0)
+    print(f"输出统计: perf_flag=1 的点数={n_perf}, cluster_no>0 的点数={n_cluster}")
+    geolog.puttable()
+
+    # ================================================================
+    # 8. 输出统计信息
+    # ================================================================
+    total_clusters = sum(len(s["clusters"]) for s in segments)
+    print(f"射孔簇优化设计完成: 共处理 {len(segments)} 个分段, {total_clusters} 簇")
+    for seg in segments:
+        n_cl = len(seg["clusters"])
+        cl_depths = [f"{cl['depth']:.1f}" for cl in seg['clusters']]
+        print(f"  段{seg['seg_id']}: {seg['top']:.1f}-{seg['bot']:.1f}m, {n_cl}簇, 深度=[{', '.join(cl_depths)}]")
+
+

@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+# python loglan
+# GR-NPHI-DEN 测井相自动识别程序
+# 支持规则分类（rule）和KMeans聚类（cluster）两种方法
+# 输入: GR, NPHI, DEN, DEPTH
+# 输出: FACIES_CODE, FACIES_NAME
+
+import geolog
+import numpy as np
+import math
+
+# facies lookup: code -> (english_name, chinese_name)
+FACIES = {
+    0: ('unknown', '未知'),
+    1: ('sandstone', '砂岩'),
+    2: ('shaly_sand', '泥质砂岩'),
+    3: ('shale', '泥岩'),
+    4: ('limestone', '石灰岩'),
+    5: ('dolomite', '白云岩'),
+    6: ('coal', '煤层'),
+    7: ('anhydrite', '硬石膏'),
+}
+
+def classify_row(gr_v, nphi_v, den_v, gr_sand, gr_shale):
+    if math.isnan(gr_v) or math.isnan(nphi_v) or math.isnan(den_v):
+        return 0, FACIES[0][1]
+    if gr_v >= gr_shale:
+        return 3, FACIES[3][1]
+    if gr_v <= gr_sand:
+        if den_v < 2.0 and nphi_v > 0.3:
+            return 6, FACIES[6][1]
+        if den_v > 2.9 and nphi_v < 0.05:
+            return 7, FACIES[7][1]
+        if den_v > 2.8:
+            return 5, FACIES[5][1]
+        if den_v > 2.65:
+            return 4, FACIES[4][1]
+        return 1, FACIES[1][1]
+    return 2, FACIES[2][1]
+
+if geolog.gettable():
+    n = len(depth)
+    n_valid = np.sum(~(np.isnan(gr) | np.isnan(nphi) | np.isnan(den)))
+
+    if n_valid < 5:
+        print(f'有效数据点不足（{n_valid}），无法进行分类')
+        facies_code = np.zeros(n, dtype=np.int64)
+        facies_name = np.full(n, FACIES[0][1], dtype='U32')
+        geolog.puttable()
+        geolog.stop()
+        exit()
+
+    method = str(method).strip().lower()
+    if method not in ('rule', 'cluster'):
+        print(f'未知方法 "{method}"，使用默认 rule')
+        method = 'rule'
+
+    try:
+        gr_sand = max(10.0, min(float(gr_sand), 150.0))
+    except:
+        gr_sand = 45.0
+
+    try:
+        gr_shale = max(20.0, min(float(gr_shale), 200.0))
+    except:
+        gr_shale = 75.0
+
+    if gr_sand >= gr_shale:
+        print(f'GR_SAND ({gr_sand}) >= GR_SHALE ({gr_shale})，自动调整为 GR_SAND = GR_SHALE - 10')
+        gr_sand = gr_shale - 10.0
+
+    facies_code = np.zeros(n, dtype=np.int64)
+    facies_name = np.full(n, FACIES[0][1], dtype='U32')
+
+    if method == 'rule':
+        for i in range(n):
+            facies_code[i], facies_name[i] = classify_row(gr[i], nphi[i], den[i], gr_sand, gr_shale)
+        print(f'规则分类完成，有效点 {n_valid}/{n}')
+    else:
+        try:
+            from sklearn.cluster import KMeans
+        except ImportError:
+            print('sklearn未安装，回退到规则分类(rule)')
+            for i in range(n):
+                facies_code[i], facies_name[i] = classify_row(gr[i], nphi[i], den[i], gr_sand, gr_shale)
+            print(f'规则分类完成（回退），有效点 {n_valid}/{n}')
+            geolog.puttable()
+            geolog.stop()
+            exit()
+
+        try:
+            n_clusters = max(2, min(int(n_clusters), 10))
+        except:
+            n_clusters = 5
+
+        mask = ~(np.isnan(gr) | np.isnan(nphi) | np.isnan(den))
+        gr_m, nphi_m, den_m = gr[mask], nphi[mask], den[mask]
+
+        gr_std = (gr_m - np.nanmean(gr_m)) / max(np.nanstd(gr_m), 1e-10)
+        nphi_std = (nphi_m - np.nanmean(nphi_m)) / max(np.nanstd(nphi_m), 1e-10)
+        den_std = (den_m - np.nanmean(den_m)) / max(np.nanstd(den_m), 1e-10)
+
+        X = np.column_stack((gr_std, nphi_std, den_std))
+        actual_k = min(n_clusters, len(X))
+        kmeans = KMeans(n_clusters=actual_k, random_state=42, n_init=10)
+        labels = kmeans.fit_predict(X)
+
+        idx_map = np.where(mask)[0]
+        for local_i, global_i in enumerate(idx_map):
+            facies_code[global_i] = int(labels[local_i]) + 1
+            facies_name[global_i] = f'facies_{int(labels[local_i]) + 1}'
+
+        print(f'KMeans聚类完成（k={actual_k}），有效点 {n_valid}/{n}')
+
+    geolog.puttable()

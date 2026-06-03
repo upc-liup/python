@@ -1,0 +1,20 @@
+# spec : GR小波分辨率增强与岩相识别
+LANGUAGE = PYTHON
+DESCRIPTION = "GR曲线小波分辨率增强及岩相识别"
+DESCRIPTION_DETAIL = "\# GR小波分辨率增强与岩相识别\n\n\#\# 概述\n本程序对GR（伽马射线）曲线进行基于小波变换的分辨率增强，并根据增强后的曲线识别岩相。\n\n\#\# 算法流程\n1. 使用线性插值填补缺失GR值\n2. 对信号进行N层小波分解\n3. 对各层细节系数施加增益因子\n4. 重构增强后的信号\n5. 恢复原始NaN位置\n6. 根据增强GR曲线阈值划分岩相\n\n\#\# 参数说明\n- `wavelet_type`\: 小波基函数（haar, db, sym, coif, bior）。默认\: db4\n- `level`\: 小波分解层数（1-10），层数越高捕捉越宏观的特征。默认\: 4\n- `gain_factor`\: 细节系数放大倍数（0.1-5.0），>1增强高频细节。默认\: 1.5\n- `smoothing`\: 软阈值去噪强度（0.0-1.0），0表示不降噪。默认\: 0.0\n- `gr_sand`\: 砂岩岩相最大GR值（GAPI）。默认\: 50\n- `gr_shale`\: 泥岩岩相最小GR值（GAPI）。默认\: 100\n\n\#\# 输出曲线\n- `gr_enh`\: 分辨率增强后的GR曲线（GAPI）\n- `lithofacies`\: 岩相代码（0=砂岩, 1=粉砂岩, 2=泥岩）\n- `lithology`\: 岩性名称"
+MARKDOWN = Yes
+MODE:  ARG:         VAR:          TYPE:         REPEAT: DEFAULT: VALIDATION:        LOCATION: UNIT: VISIBLE: TAB_LABEL: COMMENT=
+#====  ====         ====          =====         ======= ======== ===========        ========= ===== ======== ========== ========                          
+INPUT  FILE_IN      file_in       FILE          ""      ""       ""                 ""        ""    TRUE     ""         "输入表（管道）"
+INPUT  FILE_OUT     file_out      FILE          ""      ""       ""                 ""        ""    TRUE     ""         "输出表（管道）"
+INPUT  WAVELET_TYPE wavelet_type  NAME_ALPHA*16 ""      db4      haar,db,sym,coif,bior CONSTANT ALPHA*16 TRUE     ""         "小波基函数（haar, db, sym, coif, bior）"
+INPUT  LEVEL        level         NAME_INT      ""      4        ""                 CONSTANT  ""       TRUE     ""         "小波分解层数（1-10）"
+INPUT  GAIN_FACTOR  gain_factor   NAME_REAL     ""      1.5      ""                 CONSTANT  ""       TRUE     ""         "细节系数增益（0.1-5.0）"
+INPUT  SMOOTHING    smoothing     NAME_REAL     ""      0.0      ""                 CONSTANT  ""       TRUE     ""         "噪声抑制阈值（0.0-1.0）"
+INPUT  GR_SAND      gr_sand       NAME_REAL     ""      50.0     ""                 CONSTANT  GAPI    TRUE     ""         "砂岩最大GR阈值（GAPI）"
+INPUT  GR_SHALE     gr_shale      NAME_REAL     ""      100.0    ""                 CONSTANT  GAPI    TRUE     ""         "泥岩最小GR阈值（GAPI）"
+INPUT  DEPTH        depth         NAME_REAL     ""      DEPTH    ""                 LOG       METRES  TRUE     ""         "测量深度"
+INPUT  GR           gr            NAME_REAL     ""      GR       ""                 LOG       GAPI    TRUE     ""         "伽马射线曲线"
+OUTPUT GR_ENH       gr_enh        NAME_REAL     ""      GR_ENH   ""                 LOG       GAPI    TRUE     ""         "分辨率增强GR曲线"
+OUTPUT LITHOFACIES  lithofacies   NAME_REAL     ""      LITHO    ""                 LOG       ""      TRUE     ""         "岩相代码（0=砂岩, 1=粉砂岩, 2=泥岩）"
+OUTPUT LITHOLOGY    lithology     NAME_ALPHA*32 ""      LITHO    ""                 LOG       ALPHA*32 TRUE    ""         "岩性名称"

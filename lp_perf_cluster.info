@@ -1,0 +1,46 @@
+# spec : 射孔簇位置优化设计
+LANGUAGE = PYTHON
+DESCRIPTION = 射孔簇位置优化设计
+DESCRIPTION_DETAIL = "\# 射孔簇位置优化设计\n\n\#\# 概述\n本程序在 lp_seg_perf 运行后使用，对指定分段号重新设计射孔簇。\n\n\#\# 功能\n1. 识别断层、狗腿度、固井质量差、漏失、套管接箍等避射区\n2. 对指定的分段号重新进行射孔簇设计\n3. 动态簇间距布簇，应力匹配优选射孔点\n4. 输出射孔簇结果到Geolog数据库。\n\n\#\# 使用说明\n- 在 segment_numbers 参数中填写需要重新设计射孔簇的分段号\n- 多个分段号用空格分隔，例如：2 3 5 7 8"
+MARKDOWN = Yes
+MODE:  ARG:                  VAR:                  TYPE:         REPEAT: DEFAULT:           VALIDATION: LOCATION: UNIT:    VISIBLE: TAB_LABEL: COMMENT=
+#====  ====                  ====                  =====         ======= ========           =========== ========= =====    ======== ========== ========
+INPUT  FILE_IN               file_in               FILE          ""      ""                 ""          ""        ""       TRUE     ""         "Input table (pipe)."
+INPUT  FILE_OUT              file_out              FILE          ""      ""                 ""          ""        ""       TRUE     ""         "Output table (pipe)."
+INPUT  SET_OUT               set_out               NAME_ALPHA*16 ""      PERF_DESIGN        ""          CONSTANT  ""       TRUE     ""         ""
+INPUT  SET_IN                set_in                NAME_ALPHA*16 ""      PERF_DESIGN        ""          CONSTANT  ""       TRUE     ""         ""
+INPUT  SEGMENT_NUMBERS       segment_numbers       NAME_ALPHA*64 ""      ""                 ""          CONSTANT  ""       TRUE     ""         '"目标分段号（空格分隔，如：2 3 5 7 8）"'
+INPUT  CLUSTER_SPACING_MIN   cluster_spacing_min   NAME_REAL     ""      8                  ""          CONSTANT  METRES   TRUE     ""         簇间距下限
+INPUT  CLUSTER_SPACING_MAX   cluster_spacing_max   NAME_REAL     ""      20                 ""          CONSTANT  METRES   TRUE     ""         簇间距上限
+INPUT  CLUSTER_LENGTH        cluster_length        NAME_REAL     ""      0.5                ""          CONSTANT  METRES   TRUE     ""         簇长
+INPUT  CLUSTERS_PER_SEG      clusters_per_seg      NAME_INT      ""      6                  ""          CONSTANT  ""       TRUE     ""         每段簇数
+INPUT  CLUSTER_BOUNDARY_DIST cluster_boundary_dist NAME_REAL     ""      4                  ""          CONSTANT  METRES   FALSE    ""         簇距段边界距离
+INPUT  FAULT_AVOID           fault_avoid           NAME_REAL     ""      20                 ""          CONSTANT  METRES   FALSE    ""         断层避射距离
+INPUT  LEAK_AVOID            leak_avoid            NAME_REAL     ""      10                 ""          CONSTANT  METRES   FALSE    ""         漏失避射距离
+INPUT  DOGLEG_THR            dogleg_thr            NAME_REAL     ""      3                  ""          CONSTANT  DEG      FALSE    ""         '"狗腿度阈值 (deg/30m)"'
+INPUT  BP_DIFF_MAX           bp_diff_max           NAME_REAL     ""      6                  ""          CONSTANT  MPa      FALSE    ""         段内最大破裂压力差
+INPUT  CEMENT_THR            cement_thr            NAME_REAL     ""      0.3                ""          CONSTANT  ""       FALSE    ""         固井质量差阈值
+INPUT  LEAK_THR              leak_thr              NAME_REAL     ""      5                  ""          CONSTANT  M3/H     FALSE    ""         漏失量阈值
+INPUT  COUPLING_AVOID        coupling_avoid        NAME_REAL     ""      0.3                ""          CONSTANT  METRES   FALSE    ""         接箍避射距离
+INPUT  DEPTH                 depth                 NAME_REAL     ""      DEPTH              ""          LOG       METRES   TRUE     ""         测量深度
+INPUT  PRESS_FRAC            press_frac            NAME_REAL     ""      RESULT_OUT.PF      ""          LOG       MPA      TRUE     ""         地层破裂压力
+INPUT  RISK_LEVEL            risk_level            NAME_INT      ""      FRAC_LEVEL.LEVEL   ""          LOG       ""       TRUE     ""         裂缝风险等级
+INPUT  DOGLEG                dogleg                NAME_REAL     ""      REFERENCE.DOGLEG   ""          LOG       DEG      TRUE     ""         "狗腿度 (deg/30m)"
+INPUT  FAULT_FLAG            fault_flag            NAME_INT      ""      FAULT_FLAG.FLAG    ""          LOG       ""       TRUE     ""         '"断层标志 (1\=断点)"'
+INPUT  CEMENT_QUALITY        cement_quality        NAME_ALPHA*16 ""      CEMENT_QUAL.CEMENT ""          LOG       ALPHA*16 TRUE     ""         '"固井质量 (好/中等/差/不确定)"'
+INPUT  LEAK_RATE             leak_rate             NAME_REAL     ""      0                  ""          LOG       M3/H     TRUE     ""         漏失量
+INPUT  COUPLING_FLAG         coupling_flag         NAME_INT      ""      CASING_COLLAR.FLAG ""          LOG       ""       TRUE     ""         '"套管接箍标志 (1\=接箍)"'
+INPUT  SEG_NO                seg_no                NAME_INT      ""      SEG_NO             ""          LOG       ""       TRUE     ""         段号
+INPUT  SEG_TOP               seg_top               NAME_REAL     ""      SEG_TOP            ""          LOG       METRES   TRUE     ""         段顶深
+INPUT  SEG_BOT               seg_bot               NAME_REAL     ""      SEG_BOT            ""          LOG       METRES   TRUE     ""         段底深
+INPUT  OLD_CLUSTER_NO        old_cluster_no        NAME_INT      ""      CLUSTER_NO         ""          LOG       ""       TRUE     ""         "旧簇号（来自lp_seg_perf）"
+INPUT  OLD_CLUSTER_TOP       old_cluster_top       NAME_REAL     ""      CLUSTER_TOP        ""          LOG       METRES   TRUE     ""         "旧簇顶深"
+INPUT  OLD_CLUSTER_BOT       old_cluster_bot       NAME_REAL     ""      CLUSTER_BOT        ""          LOG       METRES   TRUE     ""         "旧簇底深"
+INPUT  OLD_PERF_FLAG         old_perf_flag         NAME_INT      ""      PERF_FLAG          ""          LOG       ""       TRUE     ""         "旧射孔标志"
+INPUT  OLD_CLUSTER_COUNT     old_cluster_count     NAME_INT      ""      CLUSTER_COUNT      ""          LOG       ""       TRUE     ""         "旧射孔簇数量"
+OUTPUT DEPTH_OUT             depth_out             NAME_REAL     ""      DEPTH              ""          LOG       METRES   TRUE     ""         深度
+OUTPUT CLUSTER_NO            cluster_no            NAME_INT      ""      CLUSTER_NO         ""          LOG       ""       TRUE     ""         簇号
+OUTPUT CLUSTER_TOP           cluster_top           NAME_REAL     ""      CLUSTER_TOP        ""          LOG       METRES   TRUE     ""         簇顶深
+OUTPUT CLUSTER_BOT           cluster_bot           NAME_REAL     ""      CLUSTER_BOT        ""          LOG       METRES   TRUE     ""         簇底深
+OUTPUT PERF_FLAG             perf_flag             NAME_INT      ""      PERF_FLAG          ""          LOG       ""       TRUE     ""         射孔标志
+OUTPUT CLUSTER_COUNT         cluster_count         NAME_INT      ""      CLUSTER_COUNT      ""          LOG       ""       TRUE     ""         射孔簇数量

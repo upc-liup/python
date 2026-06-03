@@ -1,0 +1,27 @@
+# spec : GR 自动分层程序
+LANGUAGE = PYTHON
+DESCRIPTION = "基于GR曲线的自动层位划分"
+DESCRIPTION_DETAIL = "\# GR 自动分层程序\n\n\#\# 概述\n本程序基于自然伽马(GR)测井曲线自动识别地层分层界面。采用小波去噪、梯度检测和薄层合并策略，输出稳定的分层结果。\n\n\#\# 算法步骤\n1. **小波去噪**：用小波分解(或移动平均)对GR曲线平滑\n2. **梯度检测**：计算平滑后GR的梯度，寻找|梯度|超过自适应阈值的断点\n3. **薄层合并**：将厚度小于 \\`min_zone_thk\\` 的相邻层合并\n4. **厚层分割**：将厚度大于 \\`max_zone_thk\\` 的层等分\n5. **砂/泥分类**：按GR截止值统计各层砂质百分比，输出砂层/泥层/过渡层\n\n\#\# 参数说明\n- \\`wavelet_type\\`：小波类型 (db4/db8/sym4/coif2/haar)\n  - 默认: db4\n- \\`wavelet_level\\`：小波分解层数 (1-10)\n  - 默认: 4\n- \\`grad_sensitivity\\`：梯度检测灵敏度 (1-20, 越大边界越多)\n  - 默认: 3.0\n- \\`min_zone_thk\\`：最小分层厚度 (米)\n  - 默认: 0.5\n- \\`max_zone_thk\\`：最大分层厚度，超过此值强制拆分 (米)\n  - 默认: 30.0\n- \\`gr_cutoff\\`：GR砂泥截止值 (API)\n  - 默认: 65.0\n\n\#\# 输出曲线\n| 变量名 | 说明 |\n|----------|------|\n| \\`zone_no\\` | 层号 (1, 2, 3...) |\n| \\`zone_top\\` | 层顶深度 |\n| \\`zone_bot\\` | 层底深度 |\n| \\`zone_thick\\` | 层厚度 |\n| \\`gr_mean\\` | 层内GR均值 |\n| \\`gr_cutoff_flag\\` | 1=砂层, 2=泥层, 3=过渡层 |\n| \\`zone_type\\` | 文字: Sand / Shale / Trans |"
+MARKDOWN = Yes
+MODE:  ARG:           VAR:           TYPE:         REPEAT: DEFAULT:    VALIDATION:        LOCATION: UNIT:    VISIBLE: TAB_LABEL: COMMENT=
+#====  ====           ====           =====         ======= ========    ===========        ========= =====    ======== ========== ========                                          
+INPUT  FILE_IN        file_in        FILE          ""      ""          ""                 ""        ""       TRUE     ""         "输入表格管道"
+INPUT  FILE_OUT       file_out       FILE          ""      ""          ""                 ""        ""       TRUE     ""         "输出表格管道"
+INPUT  WAVELET_TYPE   wavelet_type   NAME_ALPHA*8  ""      db4         db4,db8,sym4,coif2,haar CONSTANT ALPHA*8 TRUE  ""         "小波类型"
+INPUT  WAVELET_LEVEL  wavelet_level  NAME_INT      ""      4           ""                 CONSTANT  ""       TRUE     ""         "小波分解层数"
+INPUT  GRAD_SENSITIVITY grad_sensitivity NAME_REAL ""      3.0         ""                 CONSTANT  ""       TRUE     ""         "梯度检测灵敏度"
+INPUT  MIN_ZONE_THK   min_zone_thk   NAME_REAL     ""      0.5         ""                 CONSTANT  METRES   TRUE     ""         "最小分层厚度(米)"
+INPUT  MAX_ZONE_THK   max_zone_thk   NAME_REAL     ""      30.0        ""                 CONSTANT  METRES   TRUE     ""         "最大分层厚度(米)"
+INPUT  GR_CUTOFF      gr_cutoff      NAME_REAL     ""      65.0        ""                 CONSTANT  GAPI     TRUE     ""         "GR砂泥截止值(API)"
+INPUT  DEPTH          depth          NAME_REAL     ""      DEPTH       ""                 LOG       METRES   TRUE     ""         "深度曲线"
+INPUT  GR             gr             NAME_REAL     ""      GR          ""                 LOG       GAPI     TRUE     ""         "自然伽马曲线"
+OUTPUT ZONE_NO        zone_no        NAME_INT      ""      ZONE_NO     ""                 LOG       ""       TRUE     ""         "层序号"
+OUTPUT ZONE_TOP       zone_top       NAME_REAL     ""      ZONE_TOP    ""                 LOG       METRES   TRUE     ""         "层顶深度"
+OUTPUT ZONE_BOT       zone_bot       NAME_REAL     ""      ZONE_BOT    ""                 LOG       METRES   TRUE     ""         "层底深度"
+OUTPUT ZONE_THICK     zone_thick     NAME_REAL     ""      ZONE_THICK  ""                 LOG       METRES   TRUE     ""         "层厚度"
+OUTPUT GR_MEAN        gr_mean        NAME_REAL     ""      GR_MEAN     ""                 LOG       GAPI     TRUE     ""         "层内GR均值"
+OUTPUT GR_MEDIAN      gr_median      NAME_REAL     ""      GR_MEDIAN   ""                 LOG       GAPI     TRUE     ""         "层内GR中位数"
+OUTPUT GR_MIN         gr_min         NAME_REAL     ""      GR_MIN      ""                 LOG       GAPI     TRUE     ""         "层内GR最小值"
+OUTPUT GR_MAX         gr_max         NAME_REAL     ""      GR_MAX      ""                 LOG       GAPI     TRUE     ""         "层内GR最大值"
+OUTPUT GR_CUTOFF_FLAG gr_cutoff_flag NAME_INT      ""      GR_CUTOFF_FLAG ""             LOG       ""       TRUE     ""         "1=砂层 2=泥层 3=过渡层"
+OUTPUT ZONE_TYPE      zone_type      NAME_ALPHA*16 ""      ZONE_TYPE   ""                 LOG       ALPHA*16 TRUE     ""         "层类型(Sand/Shale/Trans)"

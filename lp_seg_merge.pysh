@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+# python loglan
+# 分段合并程序
+# 将相邻分段按指定范围合并，重新编号并统计段属性
+# 输出变量: SEG_NO, SEG_TOP, SEG_BOT, SEG_LEN, SEG_RISK, SEG_BP_AVG, SEG_BP_DIFF,
+#           CLUSTER_NO, SEG_CATEGORY, SEG_CATEGORY_COLOR, CLUSTER_COUNT
+
+import geolog
+import numpy as np
+import math
+
+if geolog.gettable():
+    n = len(depth)
+    print(f"输入数据点数: {n}")
+
+    # ================================================================
+    # 1. 解析合并参数（格式: 2-3,5-7）
+    # ================================================================
+    merge_str = str(merge_ranges).strip() if merge_ranges else ""
+    print(f"合并参数原始值: '{merge_str}'")
+
+    merge_groups = []  # [(start_seg, end_seg), ...]
+    if merge_str:
+        for part in merge_str.split(','):
+            part = part.strip()
+            if '-' in part:
+                a, b = part.split('-', 1)
+                try:
+                    s, e = int(a.strip()), int(b.strip())
+                    if s > e:
+                        s, e = e, s
+                    merge_groups.append((s, e))
+                except Exception as ex:
+                    print(f"忽略无效范围: {part} ({ex})")
+
+    print(f"解析的合并范围: {merge_groups}")
+
+    if len(merge_groups) == 0:
+        print("未指定合并范围，直接输出原数据")
+        depth_out = depth.copy()
+    else:
+        # ================================================================
+        # 2. 收集输入表中的段号
+        # ================================================================
+        valid_seg_mask = ~np.isnan(seg_no)
+        unique_segs = np.unique(seg_no[valid_seg_mask]).astype(int)
+        print(f"输入表中的段号: {list(unique_segs)}")
+
+        # 确定被合并的段号集合
+        merged_segs = set()
+        for s, e in merge_groups:
+            for seg in range(s, e + 1):
+                if seg in unique_segs:
+                    merged_segs.add(seg)
+
+        # 构建所有组（合并组 + 未合并的独立段）
+        groups = []  # [(group_seg_list, is_merged_flag), ...]
+        remaining = set(unique_segs) - merged_segs
+
+        for s, e in merge_groups:
+            group_segs = [seg for seg in range(s, e + 1) if seg in unique_segs]
+            if group_segs:
+                groups.append((group_segs, True))
+
+        for seg in sorted(remaining):
+            groups.append(([seg], False))
+
+        # 按平均深度排序（从深到浅，深的段号小）
+        def _group_mean_depth(group_segs):
+            mask = np.isin(seg_no, group_segs)
+            if np.any(mask):
+                return float(np.mean(depth[mask]))
+            return 0.0
+
+        groups.sort(key=lambda g: _group_mean_depth(g[0]), reverse=True)
+
+        print(f"合并后的组数: {len(groups)}")
+        for i, (segs, is_m) in enumerate(groups, 1):
+            tag = "[合并]" if is_m else "[独立]"
+            print(f"  新段{i}: 原段号 {segs} {tag}")
+
+        # ================================================================
+        # 3. 初始化输出数组
+        # ================================================================
+        depth_out = depth.copy()
+        new_seg_no = np.zeros(n, dtype=np.int64)
+        new_seg_top = np.full(n, math.nan, dtype=np.float64)
+        new_seg_bot = np.full(n, math.nan, dtype=np.float64)
+        new_seg_len = np.full(n, math.nan, dtype=np.float64)
+        new_seg_risk = np.zeros(n, dtype=np.int64)
+        new_seg_bp_avg = np.full(n, math.nan, dtype=np.float64)
+        new_seg_bp_diff = np.full(n, math.nan, dtype=np.float64)
+        new_cluster_no = np.zeros(n, dtype=np.int64)
+        new_cluster_top = np.full(n, math.nan, dtype=np.float64)
+        new_cluster_bot = np.full(n, math.nan, dtype=np.float64)
+        new_perf_flag = np.zeros(n, dtype=np.int64)
+        new_seg_category = np.full(n, "", dtype='U16')
+        new_seg_category_color = np.full(n, "", dtype='U8')
+        new_cluster_count = np.zeros(n, dtype=np.int64)
+
+        # ================================================================
+        # 4. 逐组合并处理
+        # ================================================================
+        for new_id, (group_segs, is_merged) in enumerate(groups, 1):
+            mask = np.isin(seg_no, group_segs)
+            indices = np.where(mask)[0]
+
+            if len(indices) == 0:
+                continue
+
+            # --- 段边界 ---
+            tops = seg_top[indices]
+            bots = seg_bot[indices]
+            top_d = float(np.nanmin(tops))
+            bot_d = float(np.nanmax(bots))
+            seg_length = bot_d - top_d
+
+            # --- 风险等级（取最大）---
+            risks = seg_risk[indices]
+            risk_max = int(np.max(risks)) if len(risks) > 0 else 1
+
+            # --- 破裂压力统计（去重后加权）---
+            seen_avg = set()
+            avg_vals = []
+            for idx in indices:
+                val = float(seg_bp_avg[idx])
+                if not math.isnan(val) and val not in seen_avg:
+                    seen_avg.add(val)
+                    avg_vals.append(val)
+
+            seen_diff = set()
+            diff_vals = []
+            for idx in indices:
+                val = float(seg_bp_diff[idx])
+                if not math.isnan(val) and val not in seen_diff:
+                    seen_diff.add(val)
+                    diff_vals.append(val)
+
+            bp_avg_new = float(np.mean(avg_vals)) if avg_vals else math.nan
+            bp_diff_new = float(np.max(diff_vals)) if diff_vals else math.nan
+
+            # --- 分段类别（优先级：风险段 > 主体段 > 渐进段）---
+            cats = seg_category[indices]
+            cat_list = [str(c).strip().strip('"').strip("'") for c in cats]
+            if '风险段' in cat_list:
+                cat_new = '风险段'
+                color_new = 'RED'
+            elif '主体段' in cat_list:
+                cat_new = '主体段'
+                color_new = 'GREEN'
+            else:
+                cat_new = '渐进段'
+                color_new = 'YELLOW'
+
+            # --- 簇重新编号（按深度从深到浅排序）---
+            # 注意：不同段的簇号会重复，必须用 (原段号, 旧簇号) 作为唯一键
+            cl_mask = mask & (cluster_no > 0)
+            if np.any(cl_mask):
+                old_cl_depths = {}
+                old_cl_top = {}
+                old_cl_bot = {}
+                for idx in indices:
+                    if cluster_no[idx] > 0:
+                        old_seg = int(seg_no[idx])
+                        old_cl = int(cluster_no[idx])
+                        uniq_key = (old_seg, old_cl)
+                        if uniq_key not in old_cl_depths:
+                            old_cl_depths[uniq_key] = []
+                            old_cl_top[uniq_key] = cluster_top[idx]
+                            old_cl_bot[uniq_key] = cluster_bot[idx]
+                        old_cl_depths[uniq_key].append(float(depth[idx]))
+
+                cl_sorted = []
+                for uniq_key, depths in old_cl_depths.items():
+                    cl_sorted.append((float(np.mean(depths)), uniq_key))
+                cl_sorted.sort(key=lambda x: x[0], reverse=True)
+
+                cl_map = {uniq_key: new_cl for new_cl, (_, uniq_key) in enumerate(cl_sorted, 1)}
+
+                for idx in indices:
+                    if cluster_no[idx] > 0:
+                        old_seg = int(seg_no[idx])
+                        old_cl = int(cluster_no[idx])
+                        uniq_key = (old_seg, old_cl)
+                        if uniq_key in cl_map:
+                            new_cluster_no[idx] = cl_map[uniq_key]
+                            new_cluster_top[idx] = old_cl_top[uniq_key]
+                            new_cluster_bot[idx] = old_cl_bot[uniq_key]
+
+                n_clusters = len(cl_map)
+            else:
+                n_clusters = 0
+
+            # --- 赋值到输出数组 ---
+            new_seg_no[indices] = new_id
+            new_seg_top[indices] = top_d
+            new_seg_bot[indices] = bot_d
+            new_seg_len[indices] = seg_length
+            new_seg_risk[indices] = risk_max
+            new_seg_bp_avg[indices] = bp_avg_new
+            new_seg_bp_diff[indices] = bp_diff_new
+            new_perf_flag[indices] = perf_flag[indices]
+            new_seg_category[indices] = cat_new
+            new_seg_category_color[indices] = color_new
+            new_cluster_count[indices] = n_clusters
+
+        # ================================================================
+        # 5. 将新数据赋值给输出变量（同名覆盖）
+        # ================================================================
+        seg_no = new_seg_no
+        seg_top = new_seg_top
+        seg_bot = new_seg_bot
+        seg_len = new_seg_len
+        seg_risk = new_seg_risk
+        seg_bp_avg = new_seg_bp_avg
+        seg_bp_diff = new_seg_bp_diff
+        cluster_no = new_cluster_no
+        cluster_top = new_cluster_top
+        cluster_bot = new_cluster_bot
+        perf_flag = new_perf_flag
+        seg_category = new_seg_category
+        seg_category_color = new_seg_category_color
+        cluster_count = new_cluster_count
+
+        # 输出统计
+        final_segs = np.unique(new_seg_no[new_seg_no > 0])
+        print(f"合并完成，共 {len(final_segs)} 段")
+        for sid in sorted(final_segs):
+            smask = new_seg_no == sid
+            s_top = float(np.nanmin(new_seg_top[smask]))
+            s_bot = float(np.nanmax(new_seg_bot[smask]))
+            n_cl = int(np.max(new_cluster_count[smask]))
+            print(f"  段{sid}: {s_top:.1f}-{s_bot:.1f}m, {n_cl}簇")
+
+    # ================================================================
+    # 6. 将结果赋值给 OUTPUT 变量名（必须与 .info 的 VAR 列一致）
+    # ================================================================
+    depth_out = depth_out
+    seg_no_a = seg_no
+    seg_top_a = seg_top
+    seg_bot_a = seg_bot
+    seg_len_a = seg_len
+    seg_risk_a = seg_risk
+    seg_bp_avg_a = seg_bp_avg
+    seg_bp_diff_a = seg_bp_diff
+    cluster_no_a = cluster_no
+    cluster_top_a = cluster_top
+    cluster_bot_a = cluster_bot
+    perf_flag_a = perf_flag
+    seg_category_a = seg_category
+    seg_category_color_a = seg_category_color
+    cluster_count_a = cluster_count
+
+    # ================================================================
+    # 7. 写回 Geolog
+    # ================================================================
+    geolog.puttable()
+    print("分段合并程序执行完毕")
+

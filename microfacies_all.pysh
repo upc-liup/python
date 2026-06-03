@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+# python loglan
+# GR Sedimentary Microfacies Auto-Classification
+# Supports 4 facies models: Fluvial, Delta, Shore-Shallow Lake, Fan Delta
+# Uses wavelet transform for auto-layering, combines curve shape, thickness,
+# and GR mean for sedimentary microfacies classification
+# Output: LAYER_TOP, LAYER_BOT, LAYER_THICK, GR_MEAN, GRADIENT,
+#         SHAPE_CODE, SHAPE_NAME, CYCLE_CODE, CYCLE_NAME,
+#         MICROFACIES, MF_LEGEND
+
+import geolog
+import numpy as np
+import math
+
+# Try to import wavelet library (optional)
+pywt_available = False
+try:
+    import pywt
+    pywt_available = True
+except ImportError:
+    pass
+
+# Read all input data (table mode, no arguments)
+if geolog.gettable():
+
+    # ============================================================
+    # Parameters are auto-loaded from .info, use directly
+    # (DO NOT call geolog.getarg())
+    # facies_model, wavelet_type, wavelet_level, grad_threshold,
+    # min_layer_thk, max_layer_thk, gr_shale_thr, shape_grad_thr,
+    # thick_channel, thick_sheet
+    # ============================================================
+
+    n = len(depth)
+
+    # Initialize output arrays (one-to-one with original depth points)
+    depth_out = depth.copy()
+    layer_top = np.full(n, math.nan)
+    layer_bot = np.full(n, math.nan)
+    layer_thick = np.full(n, math.nan)
+    gr_mean = np.full(n, math.nan)
+    gradient = np.full(n, math.nan)
+    shape_code = np.full(n, -1, dtype=np.int32)
+    shape_name = np.full(n, "", dtype='U32')
+    cycle_code = np.full(n, -1, dtype=np.int32)
+    cycle_name = np.full(n, "", dtype='U32')
+    microfacies = np.full(n, -1, dtype=np.int32)
+    mf_legend = np.full(n, "", dtype='U64')
+
+    # Check valid data
+    valid_mask = ~np.isnan(depth) & ~np.isnan(gr)
+
+    if np.sum(valid_mask) > 10:
+
+        # ============================================================
+        # 1. Parameter validation
+        # ============================================================
+        # Facies model
+        facies_model = str(facies_model).strip()
+        valid_models = ["Fluvial", "Delta", "ShoreLake", "FanDelta"]
+        if facies_model not in valid_models:
+            facies_model = "Delta"
+
+        try:
+            wavelet_level = int(wavelet_level)
+            wavelet_level = max(1, min(wavelet_level, 10))
+        except:
+            wavelet_level = 4
+
+        try:
+            min_layer_thk = float(min_layer_thk)
+            min_layer_thk = max(0.1, min(min_layer_thk, 10.0))
+        except:
+            min_layer_thk = 0.5
+
+        try:
+            max_layer_thk = float(max_layer_thk)
+            max_layer_thk = max(1.0, min(max_layer_thk, 100.0))
+        except:
+            max_layer_thk = 30.0
+
+        try:
+            gr_shale_thr = float(gr_shale_thr)
+            gr_shale_thr = max(20.0, min(gr_shale_thr, 200.0))
+        except:
+            gr_shale_thr = 65.0
+
+        try:
+            shape_grad_thr = float(shape_grad_thr)
+            shape_grad_thr = max(1.0, min(shape_grad_thr, 20.0))
+        except:
+            shape_grad_thr = 5.0
+
+        try:
+            grad_threshold = float(grad_threshold)
+            grad_threshold = max(0.1, min(grad_threshold, 20.0))
+        except:
+            grad_threshold = 3.0
+
+        try:
+            thick_channel = float(thick_channel)
+            thick_channel = max(1.0, min(thick_channel, 20.0))
+        except:
+            thick_channel = 3.0
+
+        try:
+            thick_sheet = float(thick_sheet)
+            thick_sheet = max(0.3, min(thick_sheet, 5.0))
+        except:
+            thick_sheet = 1.0
+
+        # ============================================================
+        # 2. Extract valid data
+        # ============================================================
+        depth_valid = depth[valid_mask]
+        gr_valid = gr[valid_mask]
+
+        # Save original index mapping
+        valid_indices = np.where(valid_mask)[0]
+
+        # ============================================================
+        # 3. Wavelet decomposition for denoising, extract low-freq trend
+        # ============================================================
+        try:
+            if pywt_available:
+                # Ensure wavelet type is valid
+                wt = str(wavelet_type).strip()
+                if wt not in pywt.wavelist():
+                    wt = 'db4'
+
+                max_level = pywt.dwt_max_level(len(gr_valid), wt)
+                actual_level = min(wavelet_level, max_level)
+                if actual_level < 1:
+                    actual_level = 1
+
+                coeffs = pywt.wavedec(gr_valid, wt, level=actual_level)
+                # Keep low-freq approximation, zero out high-freq details
+                coeffs_filtered = [coeffs[0]] + [np.zeros_like(c) for c in coeffs[1:]]
+                gr_smooth = pywt.waverec(coeffs_filtered, wt)[:len(gr_valid)]
+            else:
+                # Without pywt, use moving average smoothing
+                window = max(5, int(wavelet_level * 5))
+                if window % 2 == 0:
+                    window += 1
+                gr_smooth = np.convolve(gr_valid, np.ones(window)/window, mode='same')
+        except Exception:
+            gr_smooth = gr_valid.copy()
+
+        # ============================================================
+        # 4. Gradient calculation and layer boundary detection
+        # ============================================================
+        grad_arr = np.gradient(gr_smooth)
+        grad_abs = np.abs(grad_arr)
+
+        # Adaptive threshold: based on gradient distribution percentile
+        pct = max(50.0, min(99.0, 100.0 - grad_threshold))
+        threshold_val = np.percentile(grad_abs, pct)
+        if threshold_val < 1e-6:
+            threshold_val = np.nanmean(grad_abs) + 2.0 * np.nanstd(grad_abs)
+            if threshold_val < 1e-6:
+                threshold_val = 0.01
+
+        # Detect breakpoints
+        breaks = np.where(grad_abs > threshold_val)[0]
+        breaks = np.concatenate([[0], breaks, [len(gr_valid) - 1]])
+        breaks = np.unique(breaks)
+
+        # ============================================================
+        # 5. Merge thin layers and split thick layers
+        # ============================================================
+        merged_breaks = [breaks[0]]
+        for i in range(1, len(breaks)):
+            a, b = int(merged_breaks[-1]), int(breaks[i])
+            if b - a < 2:
+                continue
+            top_d = depth_valid[a]
+            bot_d = depth_valid[b - 1] if b - 1 < len(depth_valid) else depth_valid[-1]
+            thick = bot_d - top_d
+            if thick < min_layer_thk and i < len(breaks) - 1:
+                continue
+            merged_breaks.append(breaks[i])
+        breaks = np.array(merged_breaks)
+
+        # Split thick layers that exceed max_layer_thk
+        final_breaks = []
+        for i in range(len(breaks) - 1):
+            a, b = int(breaks[i]), int(breaks[i + 1])
+            top_d = depth_valid[a]
+            bot_d = depth_valid[b - 1] if b - 1 < len(depth_valid) else depth_valid[-1]
+            thick = bot_d - top_d
+
+            if thick > max_layer_thk:
+                n_splits = int(math.ceil(thick / max_layer_thk))
+                split_thick = thick / n_splits
+                for s in range(n_splits):
+                    split_top = top_d + s * split_thick
+                    split_bot = split_top + split_thick
+                    split_a = np.argmin(np.abs(depth_valid - split_top))
+                    split_b = np.argmin(np.abs(depth_valid - split_bot))
+                    if s == 0:
+                        final_breaks.append(split_a)
+                    final_breaks.append(split_b)
+            else:
+                if i == 0:
+                    final_breaks.append(a)
+                final_breaks.append(b)
+        breaks = np.array(final_breaks)
+
+        # ============================================================
+        # 6. Layer analysis and shape classification
+        # ============================================================
+        layers = []
+
+        for i in range(len(breaks) - 1):
+            a, b = int(breaks[i]), int(breaks[i + 1])
+            if b - a < 2:
+                continue
+
+            top_d = depth_valid[a]
+            bot_d = depth_valid[b - 1] if b - 1 < len(depth_valid) else depth_valid[-1]
+            thick = bot_d - top_d
+
+            if thick < min_layer_thk:
+                continue
+
+            gr_layer = gr_valid[a:b]
+            gr_mean_val = np.nanmean(gr_layer)
+
+            # Shape gradient: GR difference between layer top and bottom
+            gr_start = gr_layer[0] if not np.isnan(gr_layer[0]) else gr_mean_val
+            gr_end = gr_layer[-1] if not np.isnan(gr_layer[-1]) else gr_mean_val
+            grad_delta = gr_end - gr_start
+            grad_abs_val = abs(grad_delta)
+
+            # ---- Curve Shape Classification ----
+            gr_std = np.nanstd(gr_layer)
+            cv = gr_std / max(gr_mean_val, 1.0) if gr_mean_val > 0 else 0
+
+            if cv > 0.25 and grad_abs_val < shape_grad_thr * 1.5:
+                shape_val = 4  # Serrated
+            elif grad_abs_val < shape_grad_thr:
+                shape_val = 1  # Box
+            elif grad_delta > shape_grad_thr:
+                shape_val = 2  # Bell (GR increases, fining upward)
+            elif grad_delta < -shape_grad_thr:
+                shape_val = 3  # Funnel (GR decreases, coarsening upward)
+            else:
+                shape_val = 4  # Serrated (transitional)
+
+            # ---- Cycle Classification ----
+            if grad_delta < -shape_grad_thr * 0.5:
+                cycle_val = 1  # Normal cycle (fining-up)
+            elif grad_delta > shape_grad_thr * 0.5:
+                cycle_val = 2  # Reverse cycle (coarsening-up)
+            else:
+                cycle_val = 3  # Symmetric cycle
+
+            # ---- Sedimentary Microfacies Classification ----
+            # Depends on selected facies model
+
+            if facies_model == "Fluvial":
+                # ============================================================
+                # Model 1: Fluvial (Meandering River)
+                # Key: Bell shapes dominate (fining-up), Point Bar is characteristic
+                # No funnel-shaped Mouth Bar
+                # ============================================================
+                if gr_mean_val > gr_shale_thr:
+                    mf_val = 1   # Floodplain Mud
+                elif shape_val == 2 and thick >= thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 3   # Point Bar (Bell + thick + low GR)
+                elif shape_val == 1 and thick >= thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 2   # Channel Sand (Box + thick + low GR)
+                elif shape_val == 2 and thick >= thick_channel and gr_mean_val < gr_shale_thr * 0.9:
+                    mf_val = 2   # Channel Sand (Bell + thick + low GR) - also channel
+                elif (shape_val == 4 or shape_val == 2) and thick_sheet <= thick < thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 4   # Crevasse Splay (Serrated/Bell + medium)
+                elif (shape_val == 2 or shape_val == 4) and thick < thick_channel and gr_mean_val < gr_shale_thr * 1.1:
+                    mf_val = 5   # Natural Levee (Bell/Serrated + thin)
+                elif shape_val == 2 and thick >= thick_sheet and gr_mean_val < gr_shale_thr * 1.15:
+                    mf_val = 6   # Abandoned Channel (Bell + moderate GR)
+                else:
+                    mf_val = 7   # Overbank Transitional
+
+            elif facies_model == "Delta":
+                # ============================================================
+                # Model 2: Delta (Default)
+                # Key: Box channel + Funnel Mouth Bar is classic signature
+                # ============================================================
+                if gr_mean_val > gr_shale_thr:
+                    mf_val = 1   # Interdistributary Bay / Delta Mud
+                elif shape_val == 1 and thick >= thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 2   # Subaqueous Distributary Channel (Box + thick + low GR)
+                elif shape_val == 3 and thick >= thick_sheet and gr_mean_val < gr_shale_thr:
+                    mf_val = 3   # Mouth Bar (Funnel + medium-thick + low GR)
+                elif shape_val == 3 and thick < thick_sheet:
+                    mf_val = 4   # Distal Bar (Funnel + thin)
+                elif shape_val == 1 and thick_sheet <= thick < thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 5   # Sheet Sand (Box + medium-thin + low GR)
+                elif shape_val == 2 and thick >= thick_sheet and gr_mean_val < gr_shale_thr:
+                    mf_val = 6   # Levee / Crevasse Splay (Bell)
+                elif shape_val == 4 and thick < thick_sheet:
+                    mf_val = 7   # Levee / Crevasse Splay (Serrated)
+                else:
+                    mf_val = 8   # Transitional Sand Body
+
+            elif facies_model == "ShoreLake":
+                # ============================================================
+                # Model 3: Shore-Shallow Lake
+                # Key: Funnel Beach Bar is characteristic; lacks obvious channels
+                # Dominated by coarsening-up (reverse) sequences
+                # ============================================================
+                if gr_mean_val > gr_shale_thr:
+                    mf_val = 1   # Shallow Lake Mud
+                elif shape_val == 3 and thick >= thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 3   # Beach Bar (Funnel + thick + low GR)
+                elif (shape_val == 1 or shape_val == 3) and thick >= thick_sheet and gr_mean_val < gr_shale_thr:
+                    mf_val = 2   # Shoreface Sand (Box/Funnel + medium + low GR)
+                elif shape_val == 1 and thick_sheet <= thick < thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 4   # Sand Sheet (Box + medium-thin + low GR)
+                elif (shape_val == 2 or shape_val == 3) and thick >= thick_sheet and gr_mean_val < gr_shale_thr * 1.1:
+                    mf_val = 5   # Offshore Transition (Bell/Funnel + moderate GR)
+                elif shape_val == 4 and thick < thick_sheet:
+                    mf_val = 6   # Coastal Marsh (Serrated + thin)
+                else:
+                    mf_val = 7   # Transitional
+
+            elif facies_model == "FanDelta":
+                # ============================================================
+                # Model 4: Fan Delta
+                # Similar to Delta but adds Debris Flow (high GR, box/serrated, thick)
+                # Coarser channel deposits
+                # ============================================================
+                if gr_mean_val > gr_shale_thr:
+                    mf_val = 1   # Prodelta / Lake Mud
+                elif (shape_val == 1 or shape_val == 2) and thick >= thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 2   # Fan Channel (Box/Bell + thick + low GR)
+                elif (shape_val == 1 or shape_val == 4) and thick >= thick_channel and gr_mean_val >= gr_shale_thr * 0.85:
+                    mf_val = 3   # Debris Flow / Mass Transport (Box/Serrated + thick + moderate-high GR)
+                elif shape_val == 3 and thick >= thick_sheet and gr_mean_val < gr_shale_thr:
+                    mf_val = 4   # Fan Mouth Bar (Funnel + medium + low GR)
+                elif shape_val == 1 and thick_sheet <= thick < thick_channel and gr_mean_val < gr_shale_thr:
+                    mf_val = 5   # Fan Front Sheet Sand (Box + medium-thin + low GR)
+                elif (shape_val == 2 or shape_val == 4) and thick < thick_channel:
+                    mf_val = 6   # Fan Levee / Crevasse (Bell/Serrated + thin)
+                else:
+                    mf_val = 7   # Transitional
+
+            layers.append({
+                "a": a,
+                "b": b,
+                "top": round(top_d, 4),
+                "bot": round(bot_d, 4),
+                "thick": round(thick, 4),
+                "gr_mean": round(gr_mean_val, 2),
+                "grad": round(grad_delta, 2),
+                "shape": int(shape_val),
+                "cycle": int(cycle_val),
+                "mf": int(mf_val)
+            })
+
+        # ============================================================
+        # 7. Shape / Cycle / Microfacies text mapping (model-dependent)
+        # ============================================================
+        shape_texts = {
+            1: "Box",
+            2: "Bell",
+            3: "Funnel",
+            4: "Serrated",
+            0: "Unclassified"
+        }
+
+        cycle_texts = {
+            1: "Normal",
+            2: "Reverse",
+            3: "Symmetric",
+            0: "Unclassified"
+        }
+
+        # Model-dependent microfacies text mapping
+        mf_texts = {}
+
+        if facies_model == "Fluvial":
+            mf_texts = {
+                1: "Floodplain Mud",
+                2: "Channel Sand",
+                3: "Point Bar",
+                4: "Crevasse Splay",
+                5: "Natural Levee",
+                6: "Abandoned Ch.",
+                7: "Overbank Trans.",
+                0: "No valid layer"
+            }
+        elif facies_model == "Delta":
+            mf_texts = {
+                1: "Bay/Delta Mud",
+                2: "Distributary Ch.",
+                3: "Mouth Bar",
+                4: "Distal Bar",
+                5: "Sheet Sand",
+                6: "Levee/Crevasse",
+                7: "Levee/Crevasse",
+                8: "Transitional",
+                0: "No valid layer"
+            }
+        elif facies_model == "ShoreLake":
+            mf_texts = {
+                1: "Shallow Lake Mud",
+                2: "Shoreface Sand",
+                3: "Beach Bar",
+                4: "Sand Sheet",
+                5: "Offshore Trans.",
+                6: "Coastal Marsh",
+                7: "Transitional",
+                0: "No valid layer"
+            }
+        elif facies_model == "FanDelta":
+            mf_texts = {
+                1: "Prodelta/Lake Mud",
+                2: "Fan Channel",
+                3: "Debris Flow",
+                4: "Fan Mouth Bar",
+                5: "Fan Front Sheet",
+                6: "Fan Levee/Crev.",
+                7: "Transitional",
+                0: "No valid layer"
+            }
+
+        # ============================================================
+        # 8. Map layer data to original depth points
+        # ============================================================
+        n_layers = len(layers)
+
+        for layer in layers:
+            # Index range in original data
+            a_orig = valid_indices[layer["a"]]
+            if layer["b"] < len(valid_indices):
+                b_orig = valid_indices[layer["b"]]
+            else:
+                b_orig = n
+
+            # Fill output arrays
+            for j in range(a_orig, b_orig):
+                if j < n:
+                    layer_top[j] = layer["top"]
+                    layer_bot[j] = layer["bot"]
+                    layer_thick[j] = layer["thick"]
+                    gr_mean[j] = layer["gr_mean"]
+                    gradient[j] = layer["grad"]
+                    shape_code[j] = layer["shape"]
+                    shape_name[j] = shape_texts.get(layer["shape"], "Unclassified")
+                    cycle_code[j] = layer["cycle"]
+                    cycle_name[j] = cycle_texts.get(layer["cycle"], "Unclassified")
+                    microfacies[j] = layer["mf"]
+                    mf_legend[j] = mf_texts.get(layer["mf"], "Unknown")
+
+        # Output statistics
+        print(f"GR microfacies classification completed: Model={facies_model}, {n_layers} layers identified")
+        if n_layers > 0:
+            uniq, cnts = np.unique([l["mf"] for l in layers], return_counts=True)
+            for code, cnt in zip(uniq, cnts):
+                name = mf_texts.get(code, "Unknown")
+                print(f"  {name} (code {code}): {cnt} layers")
+
+    else:
+        print("Insufficient valid data points (<10), cannot perform classification")
+
+    # Write back all output data (no arguments)
+    geolog.puttable()
+

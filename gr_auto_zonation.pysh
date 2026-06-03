@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+# python loglan
+# GR Automatic Zone Picking
+# Uses wavelet denoising + gradient detection for auto-layering
+# Outputs zone boundaries, zone statistics, and sand/shale classification
+
+import geolog
+import numpy as np
+import math
+
+pywt_available = False
+try:
+    import pywt
+    pywt_available = True
+except ImportError:
+    pass
+
+if geolog.gettable():
+
+    n = len(depth)
+
+    zone_no = np.full(n, -1, dtype=np.int32)
+    zone_top = np.full(n, math.nan)
+    zone_bot = np.full(n, math.nan)
+    zone_thick = np.full(n, math.nan)
+    gr_mean = np.full(n, math.nan)
+    gr_median = np.full(n, math.nan)
+    gr_min = np.full(n, math.nan)
+    gr_max = np.full(n, math.nan)
+    gr_cutoff_flag = np.full(n, -1, dtype=np.int32)
+    zone_type = np.full(n, "", dtype='U16')
+
+    valid_mask = ~np.isnan(depth) & ~np.isnan(gr)
+
+    if np.sum(valid_mask) > 10:
+
+        wavelet_level = max(1, min(int(wavelet_level), 10))
+        min_zone_thk = max(0.1, min(float(min_zone_thk), 10.0))
+        max_zone_thk = max(1.0, min(float(max_zone_thk), 100.0))
+        gr_cutoff = max(10.0, min(float(gr_cutoff), 200.0))
+        grad_sensitivity = max(0.1, min(float(grad_sensitivity), 20.0))
+
+        depth_valid = depth[valid_mask]
+        gr_valid = gr[valid_mask]
+        valid_indices = np.where(valid_mask)[0]
+
+        # Wavelet denoising / moving average smoothing
+        try:
+            if pywt_available:
+                wt = str(wavelet_type).strip()
+                valid_wavelets = ['db4', 'db8', 'sym4', 'coif2', 'haar']
+                if wt not in valid_wavelets:
+                    wt = 'db4'
+                max_level = pywt.dwt_max_level(len(gr_valid), wt)
+                actual_level = min(wavelet_level, max_level)
+                if actual_level < 1:
+                    actual_level = 1
+                coeffs = pywt.wavedec(gr_valid, wt, level=actual_level)
+                coeffs_filtered = [coeffs[0]] + [np.zeros_like(c) for c in coeffs[1:]]
+                gr_smooth = pywt.waverec(coeffs_filtered, wt)[:len(gr_valid)]
+            else:
+                window = max(5, int(wavelet_level * 5))
+                if window % 2 == 0:
+                    window += 1
+                gr_smooth = np.convolve(gr_valid, np.ones(window)/window, mode='same')
+        except Exception:
+            gr_smooth = gr_valid.copy()
+
+        # Gradient detection
+        grad_arr = np.gradient(gr_smooth)
+        grad_abs = np.abs(grad_arr)
+
+        pct = max(50.0, min(99.0, 100.0 - grad_sensitivity))
+        threshold_val = np.percentile(grad_abs, pct)
+        if threshold_val < 1e-6:
+            threshold_val = np.nanmean(grad_abs) + 2.0 * np.nanstd(grad_abs)
+            if threshold_val < 1e-6:
+                threshold_val = 0.01
+
+        breaks = np.where(grad_abs > threshold_val)[0]
+        breaks = np.concatenate([[0], breaks, [len(gr_valid) - 1]])
+        breaks = np.unique(breaks)
+
+        # Merge thin layers
+        merged_breaks = [breaks[0]]
+        for i in range(1, len(breaks)):
+            a, b = int(merged_breaks[-1]), int(breaks[i])
+            if b - a < 2:
+                continue
+            top_d = depth_valid[a]
+            bot_d = depth_valid[b - 1] if b - 1 < len(depth_valid) else depth_valid[-1]
+            thick = bot_d - top_d
+            if thick < min_zone_thk and i < len(breaks) - 1:
+                continue
+            merged_breaks.append(breaks[i])
+        breaks = np.array(merged_breaks)
+
+        # Split thick layers
+        final_breaks = []
+        for i in range(len(breaks) - 1):
+            a, b = int(breaks[i]), int(breaks[i + 1])
+            top_d = depth_valid[a]
+            bot_d = depth_valid[b - 1] if b - 1 < len(depth_valid) else depth_valid[-1]
+            thick = bot_d - top_d
+            if thick > max_zone_thk:
+                n_splits = int(math.ceil(thick / max_zone_thk))
+                split_thick = thick / n_splits
+                for s in range(n_splits):
+                    split_top = top_d + s * split_thick
+                    split_bot = split_top + split_thick
+                    split_a = np.argmin(np.abs(depth_valid - split_top))
+                    split_b = np.argmin(np.abs(depth_valid - split_bot))
+                    if s == 0:
+                        final_breaks.append(split_a)
+                    final_breaks.append(split_b)
+            else:
+                if i == 0:
+                    final_breaks.append(a)
+                final_breaks.append(b)
+        breaks = np.array(final_breaks)
+
+        # Zone statistics
+        zones = []
+        for i in range(len(breaks) - 1):
+            a, b = int(breaks[i]), int(breaks[i + 1])
+            if b - a < 2:
+                continue
+            top_d = depth_valid[a]
+            bot_d = depth_valid[b - 1] if b - 1 < len(depth_valid) else depth_valid[-1]
+            thick = bot_d - top_d
+            if thick < min_zone_thk:
+                continue
+
+            gr_zone = gr_valid[a:b]
+            gr_mn = float(np.nanmean(gr_zone))
+            gr_mdn = float(np.nanmedian(gr_zone))
+            gr_mn_val = float(np.nanmin(gr_zone))
+            gr_mx_val = float(np.nanmax(gr_zone))
+
+            sand_pct = float(np.sum(gr_zone < gr_cutoff)) / max(len(gr_zone), 1) * 100.0
+
+            if sand_pct >= 70.0:
+                flag = 1  # Sand
+                ztype = "Sand"
+            elif sand_pct <= 30.0:
+                flag = 2  # Shale
+                ztype = "Shale"
+            else:
+                flag = 3  # Transitional
+                ztype = "Trans"
+
+            zones.append({
+                "a": a, "b": b,
+                "top": round(top_d, 4),
+                "bot": round(bot_d, 4),
+                "thick": round(thick, 4),
+                "gr_mean": round(gr_mn, 2),
+                "gr_median": round(gr_mdn, 2),
+                "gr_min": round(gr_mn_val, 2),
+                "gr_max": round(gr_mx_val, 2),
+                "flag": flag,
+                "ztype": ztype
+            })
+
+        # Map to original depth points
+        for z_idx, zone in enumerate(zones):
+            zno = z_idx + 1
+            a_orig = valid_indices[zone["a"]]
+            if zone["b"] < len(valid_indices):
+                b_orig = valid_indices[zone["b"]]
+            else:
+                b_orig = n
+            for j in range(a_orig, b_orig):
+                if j < n:
+                    zone_no[j] = zno
+                    zone_top[j] = zone["top"]
+                    zone_bot[j] = zone["bot"]
+                    zone_thick[j] = zone["thick"]
+                    gr_mean[j] = zone["gr_mean"]
+                    gr_median[j] = zone["gr_median"]
+                    gr_min[j] = zone["gr_min"]
+                    gr_max[j] = zone["gr_max"]
+                    gr_cutoff_flag[j] = zone["flag"]
+                    zone_type[j] = zone["ztype"]
+
+        print(f"GR auto-zonation completed: {len(zones)} zones identified")
+        if len(zones) > 0:
+            sand = sum(1 for z in zones if z["flag"] == 1)
+            shale = sum(1 for z in zones if z["flag"] == 2)
+            trans = sum(1 for z in zones if z["flag"] == 3)
+            print(f"  Sand={sand}, Shale={shale}, Transitional={trans}")
+
+    else:
+        print("Insufficient valid data points (<10), cannot perform zonation")
+
+    geolog.puttable()
