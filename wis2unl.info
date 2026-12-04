@@ -1,0 +1,11 @@
+# spec : WIS批量转UNL工具
+LANGUAGE = PYTHON
+DESCRIPTION = WIS批量转UNL工具
+DESCRIPTION_DETAIL = "本程序用于批量将WIS格式的测井数据文件转换为Geolog UNL格式文件。支持自动扫描指定目录下的所有WIS文件，并将转换后的数据合并输出为一个UNL文件，可直接通过 log_load_batch 加载到Geolog中使用。 \n\n输出格式说明 \nUNL文件包含以下数据集： - **WELL_HEADER**\: 井头常量信息（井名、公司、位置、海拔等） - **WIRE**\: 测井曲线数据（GR、RT、RHOB、NPHI等），含深度道 - **表数据SET**\: 每个非CONST表作为独立SET输出（支持TOPS/POINT类型） - **文本数据SET**\: 每个flow文本作为独立SET输出 \n注意事项 \n目录路径不要包含中文或特殊字符\nTOPS类型数据会自动拆行、按深度排序、过滤无效行 "
+MARKDOWN = Yes
+MODE: ARG:    VAR:    TYPE:    REPEAT: DEFAULT: VALIDATION: LOCATION: UNIT: VISIBLE: TAB_LABEL: COMMENT=
+#==== ====    ====    =====    ======= ======== =========== ========= ===== ======== ========== ========                     
+INPUT FILE_IN file_in FILE     ""      ""       ""          ""        ""    TRUE     ""         "Input table (pipe)."
+INPUT NOTE1   note1   NAME_INT ""      1        ""          COMMENT   ""    TRUE     ""         运行程序选择wis格式的文件
+INPUT NOTE2   note2   NAME_INT ""      2        ""          COMMENT   ""    TRUE     ""         "定义输出Geolog Ascii文件名"
+INPUT NOTE3   note3   NAME_INT ""      2        ""          COMMENT   ""    TRUE     ""         成功后自动打开输出目录
